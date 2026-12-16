@@ -8,18 +8,47 @@ from time import monotonic
 from unicodedata import normalize
 
 if __package__:
-    from .replies import LISTEN_FOR_SUPPORT, ReplyCapture, message_text_key
+    from .replies import HANDOFF_NOTICE, LISTEN_FOR_SUPPORT, ReplyCapture, message_text_key
+    from .timing import ExecutionTiming, utc_now
+    from .version import VERSION
 else:
-    from replies import LISTEN_FOR_SUPPORT, ReplyCapture, message_text_key
+    from replies import HANDOFF_NOTICE, LISTEN_FOR_SUPPORT, ReplyCapture, message_text_key
+    from timing import ExecutionTiming, utc_now
+    from version import VERSION
 
 
 DEFAULT_REPLY_SELECTOR = "p[lwc-20emgi50k8t]"
 DEFAULT_PRODUCT = "AUTOSYSTEM"
+MENEW_PRODUCT = "MENEW"
+MENEW_CNPJ = "29715444000195"
 PRODUCT_OPTIONS = (
     DEFAULT_PRODUCT, "SELLER", "Emsys", "Posto Facil", "Autosystem Ipiranga",
-    "EMSYS", "Emporio", "D-TEF", "QR LINX", "CONECTIVIDADE",
+    "EMSYS", "Emporio", "D-TEF", "QR LINX", "CONECTIVIDADE", MENEW_PRODUCT,
 )
+DEFAULT_CNPJ = "13041197000159"
 DEFAULT_CUSTOMER_NAME = "Pedro Teste Automatizado"
+CHAT_LAUNCHER = re.compile(
+    r"olá,?\s*tem alguma pergunta|abrir (?:o )?chat|iniciar (?:uma )?conversa|conversar com (?:o )?suporte",
+    re.I,
+)
+CHAT_INPUT = re.compile(r"(?:digite|escreva|insira) (?:a |sua |uma )?mensagem|^mensagem$", re.I)
+CNPJ_REQUEST = re.compile(
+    r"\b(?:inform(?:e|ar)|digit(?:e|ar)|forne[cç](?:a|er)|envi(?:e|ar)|indic(?:que|ar)|"
+    r"qual (?:é|o)|precis(?:o|amos)|pass(?:e|ar))\b[^.!?]{0,80}\bCNPJ\b"
+    r"|\bCNPJ\s*(?:\([^)]*(?:n[úu]meros|d[íi]gitos)[^)]*\)|\?|,?\s*por favor)",
+    re.I,
+)
+ISSUE_REQUEST = re.compile(
+    r"\bmotivo (?:do )?(?:seu )?contato\b|"
+    r"\b(?:como|em que|no que) (?:(?:eu|n[oó]s) )?(?:posso|podemos) (?:te |lhe )?(?:ajudar|auxiliar)\b|"
+    r"\b(?:descreva|conte|relate) (?:brevemente )?(?:o seu |seu |o )?(?:problema|dificuldade)\b",
+    re.I,
+)
+PRODUCT_REQUEST = re.compile(
+    r"\bqual (?:[ée] )?(?:o |seu |o seu )?produto\b|"
+    r"\b(?:selecione|escolha|informe|digite|escreva|indique)\b[^.!?]{0,70}\bproduto\b",
+    re.I,
+)
 NAME_REQUEST = re.compile(
     r"\b(?:"
     r"(?:qual(?: e)?|informe|informar|digite|digitar|forneca|fornecer|diga|dizer|envie|enviar|"
@@ -58,6 +87,16 @@ def asks_for_customer_name(replies):
     return NAME_REQUEST.search(" ".join(plain.split())) is not None
 
 
+def terminal_reply_reason(replies):
+    if any(HANDOFF_NOTICE.match(reply) for reply in replies):
+        return "human_handoff"
+    text = normalize("NFKD", " ".join(replies).casefold()).encode("ascii", "ignore").decode("ascii")
+    text = " ".join(text.split())
+    if "como voce avalia sua experiencia de 1 a 5" in text:
+        return "satisfaction_survey"
+    return None
+
+
 def planned_messages(messages, rules, turns, log, customer_name=None):
     for number, message in enumerate(messages):
         if rules and number:
@@ -87,10 +126,25 @@ def wait_for_triage_step(destination, other_subject, log):
     visible_destination.wait_for(state="visible", timeout=60_000)
 
 
-def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, checkpoint=None):
+def chat_choice(chat, label):
+    exact = isinstance(label, str)
+    return chat.get_by_role("option", name=label, exact=exact).or_(
+        chat.get_by_role("button", name=label, exact=exact)
+    ).filter(visible=True)
+
+
+class ChatLauncherUnavailable(RuntimeError):
+    def __init__(self):
+        super().__init__("O balão do chat não apareceu após as recargas.")
+
+
+def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, checkpoint=None,
+         on_turn=None, before_message=None, on_send=None, check_stop=None):
+    timing = ExecutionTiming()
+    interruption = ""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Endereço do chat de homologação")
-    parser.add_argument("--cnpj", default="13041197000159",
+    parser.add_argument("--cnpj", default=DEFAULT_CNPJ,
                         help="CNPJ de homologação do AutoSystem (somente números)")
     parser.add_argument("--product", default=DEFAULT_PRODUCT, help="Produto selecionado na triagem")
     parser.add_argument("--customer-name", help="Nome enviado nas etapas do roteiro que pedem o nome")
@@ -134,10 +188,11 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
         if len(messages) == 1:
             messages = [*messages, args.customer_name or DEFAULT_CUSTOMER_NAME]
 
-    cnpj = args.cnpj.strip()
+    product = args.product.strip()
+    is_menew = product.casefold() == MENEW_PRODUCT.casefold()
+    cnpj = MENEW_CNPJ if is_menew else args.cnpj.strip()
     if not re.fullmatch(r"[0-9]{14}", cnpj):
         parser.error("Informe um CNPJ de teste com 14 dígitos.")
-    product = args.product.strip()
     if not product:
         parser.error("Informe o produto para a triagem.")
 
@@ -156,20 +211,20 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                 page.add_init_script(LISTEN_FOR_SUPPORT)
             page.goto(args.url, wait_until="domcontentloaded")
             consent = page.get_by_role("button", name="Aceitar", exact=True)
-            launcher = page.get_by_role(
-                "button", name=re.compile(r"olá,?\s*tem alguma pergunta", re.I)
-            ).or_(page.locator("button#embeddedMessagingConversationButton"))
+            launcher = page.get_by_role("button", name=CHAT_LAUNCHER).or_(
+                page.locator("button#embeddedMessagingConversationButton, button.embeddedMessagingConversationButton")
+            ).filter(visible=True).first
             max_attempts = 5
             for attempt in range(1, max_attempts + 1):
                 checkpoint()
                 deadline = monotonic() + 10
                 try:
-                    consent.or_(launcher).filter(visible=True).first.wait_for(
+                    consent.filter(visible=True).or_(launcher).first.wait_for(
                         state="visible", timeout=10_000
                     )
                     if consent.is_visible():
                         consent.click(timeout=max(1, (deadline - monotonic()) * 1000))
-                    launcher.filter(visible=True).first.wait_for(
+                    launcher.wait_for(
                         state="visible", timeout=max(1, (deadline - monotonic()) * 1000)
                     )
                     break
@@ -179,7 +234,7 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                         log(f"Aviso de cookies visível: {consent.is_visible()}")
                         log(f"Botões de abertura encontrados: {launcher.count()}")
                         if args.non_interactive:
-                            raise SystemExit("O balão do chat não apareceu após as recargas.")
+                            raise ChatLauncherUnavailable()
                         input("Recarregue no Chromium. Quando o balão aparecer, "
                               "volte ao terminal e pressione Enter. ")
                         if consent.is_visible():
@@ -191,80 +246,203 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                     checkpoint()
                     page.reload(wait_until="domcontentloaded")
             checkpoint()
-            launcher.filter(visible=True).first.click(timeout=15_000)
+            launcher.click(timeout=15_000)
             frame_selector = (
                 'iframe[name="embeddedMessagingFrame"]:visible, '
-                'iframe[title="Bate-papo com um agente"]:visible'
+                'iframe[title="Bate-papo com um agente"]:visible, '
+                'iframe#embeddedMessagingFrame:visible'
             )
-            chat = page.frame_locator(frame_selector)
-            textbox = chat.get_by_role("textbox", name="Digite sua mensagem...")
-            send = chat.get_by_role("button", name="Enviar mensagem")
-            other_subject = chat.get_by_role("option", name="Outro assunto", exact=True).or_(
-                chat.get_by_role("button", name="Outro assunto", exact=True)
-            ).filter(visible=True)
+            frames = page.locator(frame_selector)
+            chat = frames.first.content_frame
+            textbox = chat.get_by_role("textbox", name=CHAT_INPUT).or_(
+                chat.locator("textarea, [contenteditable='true'][role='textbox']")
+            ).filter(visible=True).first
+            send = chat.get_by_role("button", name=re.compile(r"^enviar(?: (?:a )?mensagem)?$", re.I)
+                                    ).filter(visible=True).first
+            other_subject = chat_choice(chat, "Outro assunto")
+            reason = chat.get_by_text(ISSUE_REQUEST).filter(visible=True)
+            support = chat_choice(chat, "Suporte Técnico")
+            exact_product = chat_choice(chat, product)
+            product_option = chat_choice(chat, re.compile(rf"^{re.escape(product)}$", re.I))
 
-            stage = "o campo de mensagem do chat"
             try:
-                textbox.wait_for(state="visible", timeout=30_000)
-                stage = "a primeira mensagem pedindo o CNPJ"
-                chat.get_by_text(
-                    re.compile(r"(?:fornecer o CNPJ|CNPJ\s*\(somente números\))", re.I)
-                ).first.wait_for(state="visible", timeout=60_000)
+                frames.first.wait_for(state="visible", timeout=30_000)
             except PlaywrightTimeoutError:
-                log(f"Não encontrei {stage}.")
-                log(f"Iframes visíveis do chat: {page.locator(frame_selector).count()}")
-                if not args.non_interactive:
-                    input("Confira o painel no Chromium e pressione Enter para fechar. ")
-                raise SystemExit("A triagem parou antes do envio do CNPJ.") from None
-            checkpoint()
-            textbox.fill(cnpj)
-            send.click()
-            support = chat.get_by_role("option", name="Suporte Técnico", exact=True)
-            wait_for_triage_step(support, other_subject, log)
-            checkpoint()
-            support.click(timeout=60_000)
-            exact_product = product in PRODUCT_OPTIONS
-            product_label = product if exact_product else re.compile(
-                rf"^{re.escape(product)}$", re.IGNORECASE,
-            )
+                raise SystemExit("O balão abriu, mas o painel do chat não apareceu. O CNPJ não foi enviado.") from None
+
+            stage = "o pedido de CNPJ do chatbot"
             try:
-                product_option = chat.get_by_role("option", name=product_label, exact=exact_product)
-                wait_for_triage_step(product_option, other_subject, log)
+                chat.get_by_text(CNPJ_REQUEST).filter(visible=True).first.wait_for(state="visible", timeout=60_000)
                 checkpoint()
-                product_option.click(timeout=60_000)
+                stage = "o campo de mensagem para digitar o CNPJ"
+                textbox.fill(cnpj, timeout=15_000)
+                checkpoint()
+                stage = "o botão de envio do CNPJ"
+                new_reason = reason.nth(reason.count())
+                send.click(timeout=15_000)
             except PlaywrightTimeoutError:
-                raise SystemExit(f'O produto "{product}" não apareceu após Suporte Técnico.') from None
-            reason = chat.get_by_text(re.compile(r"motivo do seu contato", re.I))
-            wait_for_triage_step(reason, other_subject, log)
-            log("Triagem concluída. O bot pediu o motivo do contato.")
+                if not args.non_interactive:
+                    log(f"Não consegui acessar {stage}.")
+                    input("Confira o painel no Chromium e pressione Enter para fechar. ")
+                raise SystemExit(f"Triagem de CNPJ: não consegui acessar {stage}.") from None
+
+            log("CNPJ enviado. Aguardando o pedido do relato ou o menu de atendimento.")
+            checkpoint()
+            first_step = new_reason.or_(support)
+            if is_menew:
+                first_step = first_step.or_(product_option)
+            try:
+                wait_for_triage_step(first_step, other_subject, log)
+            except PlaywrightTimeoutError:
+                if is_menew:
+                    raise SystemExit("O chat não pediu o relato nem exibiu a opção MENEW após o CNPJ.") from None
+                raise SystemExit("O CNPJ foi enviado, mas o chat não pediu o relato nem exibiu Suporte Técnico.") from None
+
+            def click_product():
+                option = exact_product if exact_product.count() else product_option
+                option.first.click(timeout=15_000)
+
+            product_first = is_menew and product_option.count()
+            product_after_issue = not (product_first or support.count())
+            if not product_after_issue:
+                checkpoint()
+                try:
+                    if not product_first:
+                        support.first.click(timeout=15_000)
+                        wait_for_triage_step(product_option, other_subject, log)
+                    checkpoint()
+                    click_product()
+                    wait_for_triage_step(new_reason, other_subject, log)
+                except PlaywrightTimeoutError:
+                    raise SystemExit(f'O chat não liberou o relato após selecionar o produto "{product}".') from None
+                log("Triagem concluída. O bot pediu o motivo do contato.")
             if args.setup_only:
                 if not args.non_interactive:
                     input("Pressione Enter para fechar o navegador. ")
                 return
 
             replies = chat.locator(args.reply_selector).filter(visible=True)
-            capture = ReplyCapture(page, replies, use_events=use_events)
+            handoff = chat.get_by_text(HANDOFF_NOTICE).filter(visible=True)
+            product_request = chat.get_by_text(PRODUCT_REQUEST).filter(visible=True)
+            other_products = chat_choice(chat, re.compile(r"^(?:" + "|".join(map(re.escape, PRODUCT_OPTIONS)) + r")$", re.I))
+            capture = ReplyCapture(page, replies, use_events=use_events, handoff=handoff)
             expect(textbox).to_be_editable()
 
+            def scenario_log(message):
+                nonlocal interruption
+                interruption = message
+                log(message)
+
             conversation = (guided_messages(next_message, turns) if next_message is not None
-                            else planned_messages(messages, rules, turns, log, args.customer_name))
+                            else planned_messages(messages, rules, turns, scenario_log, args.customer_name))
             outgoing = {message_text_key(cnpj)}
-            for number, message in enumerate(conversation, start=1):
+            if product_first:
+                outgoing.add(message_text_key(product))
+
+            def complete_product_triage(before):
+                log(f'Aguardando o pedido do produto "{product}" após o relato.')
+                try:
+                    next_step = product_option.or_(handoff)
+                    if not is_menew:
+                        next_step = next_step.or_(product_request)
+                    wait_for_triage_step(next_step, other_subject, log)
+                    if handoff.count():
+                        return before
+                    checkpoint()
+                    if not product_option.count() and not other_products.count():
+                        try:
+                            product_option.or_(handoff).first.wait_for(state="visible", timeout=1_000)
+                        except PlaywrightTimeoutError:
+                            pass
+                    if handoff.count():
+                        return before
+                    outgoing.add(message_text_key(product))
+                    if product_option.count():
+                        before = capture.snapshot(outgoing)
+                        click_product()
+                    elif not is_menew and product_request.count() and not other_products.count() and textbox.is_editable(timeout=2_000):
+                        textbox.fill(product, timeout=15_000)
+                        before = capture.snapshot(outgoing)
+                        send.click(timeout=15_000)
+                    else:
+                        raise SystemExit(f'O produto "{product}" não está disponível nas opções do chat.')
+                except PlaywrightTimeoutError:
+                    raise SystemExit(f'O chat não permitiu informar o produto "{product}" após o relato.') from None
+                if on_send is not None:
+                    on_send()
+                log(f'Triagem concluída. O produto "{product}" foi informado.')
+                return before
+
+            def observe(number, turn, replies):
+                received_at = utc_now()
+                previous = turn["replies"]
+                timestamps = turn["reply_received_at"]
+                common = 0
+                for old, new in zip(previous, replies):
+                    if old != new:
+                        break
+                    common += 1
+                turn["replies"] = replies
+                turn["reply_received_at"] = timestamps[:common] + [received_at] * (len(replies) - common)
+                if on_turn is not None:
+                    on_turn(number, turn)
+
+            def save_late_handoff():
+                if not turns or not (notice := capture.visible_handoff(outgoing)):
+                    return False
+                turn = turns[-1]
+                observe(len(turns), turn, [*turn["replies"], notice])
+                log("Encaminhamento para especialistas detectado. Encerrando o teste.")
+                return True
+
+            while not save_late_handoff():
+                message = next(conversation, None)
+                if message is None:
+                    save_late_handoff()
+                    break
                 checkpoint()
+                if before_message is not None:
+                    before_message()
+                if save_late_handoff():
+                    break
                 outgoing.add(message_text_key(message))
                 textbox.fill(message)
                 before = capture.snapshot(outgoing)
+                sent_at = utc_now()
                 send.click()
-                turn = {"message": message, "replies": []}
+                if on_send is not None:
+                    on_send()
+                turn = {"message": message, "replies": [], "sent_at": sent_at, "reply_received_at": []}
                 turns.append(turn)
+                number = len(turns)
+                if on_turn is not None:
+                    on_turn(number, turn)
+
+                if product_after_issue:
+                    before = complete_product_triage(before)
+                    product_after_issue = False
+
                 log(f"Turno {number}: aguardando a resposta do bot...")
-                turn["replies"] = capture.wait_for_reply(before, outgoing)
+                reply = capture.wait_for_reply(before, outgoing, observe=lambda messages: observe(number, turn, messages),
+                                               check_stop=check_stop)
+                if reply != turn["replies"]:
+                    observe(number, turn, reply)
                 log(f"Turno {number}: resposta do suporte capturada.")
+                if terminal_reply_reason(turn["replies"]):
+                    break
         finally:
             browser.close()
 
     if next_message is not None or scenario is not None:
         return turns
+    if turns:
+        terminal = terminal_reply_reason(turns[-1]["replies"])
+        outcome = "interrupted" if interruption and not terminal else "completed"
+        turns[0]["test_metadata"] = {
+            "test": 1, "application_version": VERSION, "status": outcome,
+            "termination_reason": terminal or outcome,
+            "detail": interruption if outcome == "interrupted" else "", **timing.fields(),
+        }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(turns, ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")

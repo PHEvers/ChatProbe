@@ -9,6 +9,36 @@ from src.chatprobe.browser.replies import ReplyCapture, message_text_key
 from src.chatprobe.runner import batch
 
 
+HANDOFF_TEXT = (
+    "Estou te conectando com nossos especialistas! Para que a gente consiga resolver tudo rapidinho, "
+    "tente não se ausentar por muito tempo, assim nossa conversa continua ativa e fluindo sem ser encerrada. 😄"
+)
+
+
+class TerminalReplyTests(unittest.TestCase):
+    def test_terminal_messages_preserve_the_last_reply_and_finish_normally(self):
+        examples = (
+            (["Fico feliz por ter ajudado. Até a próxima!",
+              "Como você avalia sua experiência de 1 a 5?"], "satisfaction_survey"),
+            ([HANDOFF_TEXT], "human_handoff"),
+        )
+        for replies, reason in examples:
+            with self.subTest(reason=reason):
+                def capture(*args, turns, **kwargs):
+                    turns.append({"message": "Pode me ajudar?", "replies": replies})
+
+                with patch.object(smoke, "main", side_effect=capture):
+                    result = batch.run_test(1, "https://example.invalid", None, "", None, Event(), Queue())
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["termination_reason"], reason)
+                self.assertEqual(result["turns"][-1]["replies"], replies)
+                self.assertEqual(result["attempts"][0]["reason"], reason)
+
+    def test_farewell_and_offer_alone_do_not_trigger_the_new_rules(self):
+        self.assertIsNone(smoke.terminal_reply_reason(["Até a próxima!"]))
+        self.assertIsNone(smoke.terminal_reply_reason(["Você quer falar com nossos especialistas?"]))
+
+
 class ReplyCaptureTests(unittest.TestCase):
     def setUp(self):
         self.page = Mock()
@@ -44,6 +74,22 @@ class ReplyCaptureTests(unittest.TestCase):
         self.locator.all_inner_texts.return_value += ["Escolha o modelo da impressora."]
         self.assertEqual(self.capture._new_replies(before, self.outgoing),
                          ["Escolha o modelo da impressora."])
+
+    def test_visible_handoff_ends_capture_without_waiting_for_a_standard_reply_event(self):
+        handoff = Mock()
+        handoff.all_inner_texts.return_value = [HANDOFF_TEXT]
+        capture = ReplyCapture(self.page, self.locator, use_events=True, handoff=handoff)
+        self.page.evaluate.return_value = ["Qual o seu nome?"]
+        before = capture.snapshot(self.outgoing)
+        observe = Mock()
+
+        for event in ([], ["Vou conferir o que aconteceu."], [HANDOFF_TEXT]):
+            with self.subTest(event=event), patch("src.chatprobe.browser.replies.sleep") as sleep:
+                self.page.evaluate.return_value = ["Qual o seu nome?", *event]
+                expected = event if HANDOFF_TEXT in event else [*event, HANDOFF_TEXT]
+                self.assertEqual(capture.wait_for_reply(before, self.outgoing, observe=observe), expected)
+                observe.assert_called_with(expected)
+                sleep.assert_not_called()
 
 
 class GuidedConversationTests(unittest.TestCase):

@@ -1,0 +1,12 @@
+[
+  {
+    "titulo": "Rejeição 1106 - Relato direto",
+    "tags": ["Fiscal", "NFC-e", "1106"],
+    "prompt": "Estou com a rejeição 1106. Como resolvo?"
+  },
+  {
+    "titulo": "Rejeição 1106 - Combustível específico",
+    "tags": ["Fiscal", "Combustível"],
+    "prompt": "O erro ocorre apenas nas vendas de um combustível específico."
+  }
+]

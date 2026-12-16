@@ -4,11 +4,17 @@ import json
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 
-from src.chatprobe.model_actions import ACTION_SCHEMA, action_messages, decode_action
+from src.chatprobe.model_actions import ACTION_SCHEMA, ModelDecision, action_messages, decode_action, token_usage
 
 
 class OllamaError(Exception):
     pass
+
+
+class OllamaLimitError(OllamaError):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def _request(endpoint, payload=None):
@@ -22,6 +28,10 @@ def _request(endpoint, payload=None):
             with connection.getresponse() as response:
                 if response.status == 404 and payload is not None:
                     raise OllamaError("O modelo selecionado não está disponível. Confira os modelos no Ollama.")
+                if response.status == 429:
+                    from src.chatprobe.providers import retry_after_seconds
+                    raise OllamaLimitError("O Ollama atingiu um limite de requisições (HTTP 429).",
+                                           retry_after_seconds(response.getheader("Retry-After")))
                 if response.status != 200:
                     raise OllamaError(f"O Ollama retornou um erro HTTP {response.status}.")
                 return json.load(response)
@@ -58,6 +68,8 @@ def next_action(model, objective, turns, *, product=None, rejected_message=None,
     if isinstance(result, dict) and result.get("done_reason") == "length":
         raise OllamaError("A resposta do Ollama atingiu o limite de geração de uma mensagem.")
     try:
-        return decode_action(result["message"]["content"])
+        decision = decode_action(result["message"]["content"])
+        usage = token_usage(result, "prompt_eval_count", "eval_count")
+        return ModelDecision(*decision, usage)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise OllamaError("O Ollama não retornou uma ação válida para o teste.") from None

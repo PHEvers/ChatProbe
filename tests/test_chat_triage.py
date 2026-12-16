@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from src.chatprobe.browser.smoke import wait_for_triage_step
+from src.chatprobe.browser.smoke import CNPJ_REQUEST, ISSUE_REQUEST, PRODUCT_REQUEST, wait_for_triage_step
 
 
 class TriageTests(unittest.TestCase):
@@ -31,3 +31,20 @@ class TriageTests(unittest.TestCase):
         self.other_subject.last.click.assert_not_called()
         self.visible.wait_for.assert_not_called()
         self.log.assert_not_called()
+
+    def test_recognizes_alternative_cnpj_requests(self):
+        for text in ("Informe, por gentileza, o CNPJ da empresa.", "Digite seu CNPJ com 14 dígitos.",
+                     "Qual é o CNPJ?", "CNPJ (somente números)", "Pode me passar seu CNPJ?"):
+            with self.subTest(text=text):
+                self.assertRegex(text, CNPJ_REQUEST)
+        self.assertNotRegex("O CNPJ informado é inválido.", CNPJ_REQUEST)
+
+    def test_recognizes_prompts_in_both_triage_orders(self):
+        for text in ("Como posso te ajudar hoje?", "Em que podemos ajudar?", "Qual é o motivo do seu contato?"):
+            with self.subTest(issue=text):
+                self.assertRegex(text, ISSUE_REQUEST)
+                self.assertNotRegex(text, PRODUCT_REQUEST)
+        for text in ("Qual produto você está utilizando?", "Informe o nome do produto", "Selecione o produto:"):
+            with self.subTest(product=text):
+                self.assertRegex(text, PRODUCT_REQUEST)
+                self.assertNotRegex(text, ISSUE_REQUEST)

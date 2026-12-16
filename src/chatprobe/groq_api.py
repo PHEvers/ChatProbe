@@ -5,10 +5,11 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from src.chatprobe.model_actions import ACTION_SCHEMA, action_messages, decode_action
+from src.chatprobe.model_actions import ACTION_SCHEMA, ModelDecision, action_messages, decode_action, token_usage
 
 
 BASE_URL = "https://api.groq.com/openai/v1"
+USER_AGENT = "ChatProbe"
 MODEL = "openai/gpt-oss-20b"
 
 
@@ -17,7 +18,10 @@ class GroqError(Exception):
 
 
 class GroqLimitError(GroqError):
-    pass
+    def __init__(self, message, retry_after=None, *, daily=False):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.daily = daily
 
 
 def validate_key_format(key):
@@ -32,7 +36,7 @@ def validate_key_format(key):
 def _request(key, endpoint, payload=None):
     validate_key_format(key)
     url = f"{BASE_URL}/{endpoint}"
-    request = Request(url, headers={"Accept": "application/json", "User-Agent": "ChatProbe"})
+    request = Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
     if payload is not None:
         request.data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request.add_header("Content-Type", "application/json")
@@ -47,9 +51,14 @@ def _request(key, endpoint, payload=None):
             if error.code == 401:
                 raise GroqError("A Groq recusou a chave. Confira se ela está ativa.") from None
             if error.code == 403:
-                raise GroqError(_forbidden_message(error, endpoint)) from None
+                raise GroqError(groq_forbidden_message(error, endpoint, MODEL)) from None
             if error.code == 429:
-                raise GroqLimitError(_limit_message(error)) from None
+                from src.chatprobe.providers import retry_after_seconds
+                details = _read_error_details(error)
+                raise GroqLimitError(
+                    _limit_message(error, details), retry_after_seconds(error.headers.get("Retry-After")),
+                    daily=any(marker in details for marker in ("per day", "per_day", "daily limit")),
+                ) from None
             raise GroqError(f"A Groq retornou um erro HTTP {error.code}.") from None
     except (OSError, HTTPException):
         raise GroqError("Não foi possível conectar à Groq. Confira a conexão e tente novamente.") from None
@@ -64,7 +73,7 @@ def _read_error_details(error):
         return ""
 
 
-def _forbidden_message(error, endpoint):
+def groq_forbidden_message(error, endpoint, model):
     details = _read_error_details(error)
     content_type = error.headers.get("Content-Type", "").lower()
     if "error code: 1010" in details or ("cloudflare" in details and "1010" in details):
@@ -73,11 +82,12 @@ def _forbidden_message(error, endpoint):
         return "A consulta recebeu uma página de bloqueio (HTTP 403). Confira a rede ou o proxy."
     if endpoint == "models":
         return "A Groq recusou a consulta de modelos (HTTP 403). Confira o projeto da chave no GroqCloud."
-    return f"A Groq recusou a geração (HTTP 403). Confira se o projeto permite o modelo {MODEL}."
+    return f"A Groq recusou a geração (HTTP 403). Confira se o projeto permite o modelo {model}."
 
 
-def _limit_message(error):
-    details = _read_error_details(error)
+def _limit_message(error, details=None):
+    if details is None:
+        details = _read_error_details(error)
     if "tokens per" in details or error.headers.get("x-ratelimit-remaining-tokens") == "0":
         message = "Limite de tokens da Groq atingido."
     elif "requests per" in details:
@@ -120,7 +130,9 @@ def next_action(key, objective, turns, *, product=None, rejected_message=None, o
         choice = result["choices"][0]
         if choice.get("finish_reason") == "length":
             raise GroqError("A resposta do modelo atingiu o limite de tokens para uma mensagem.")
-        return decode_action(choice["message"]["content"])
+        decision = decode_action(choice["message"]["content"])
+        usage = token_usage(result.get("usage"), "prompt_tokens", "completion_tokens", "total_tokens")
+        return ModelDecision(*decision, usage)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         pass
     raise GroqError("A Groq não retornou uma ação válida para o teste.")

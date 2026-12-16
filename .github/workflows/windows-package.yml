@@ -1,0 +1,55 @@
+name: Pacote Windows
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'build-windows.ps1'
+      - 'VERSION'
+      - '.github/workflows/windows-package.yml'
+      - 'app/**'
+      - 'src/**'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Testes
+        run: python -m unittest discover -s tests -v
+      - name: Build portátil
+        run: ./build-windows.ps1
+      - name: Verificar ZIP e inicialização
+        shell: pwsh
+        run: |
+          $release = (Get-Content VERSION -Raw).Trim()
+          $package = "dist/ChatProbe-$release"
+          $zip = Get-Item -LiteralPath "$package/ChatProbe-$release.zip"
+          $readyExe = "$package/ChatProbe.exe"
+          if (-not (Test-Path -LiteralPath "$package/_internal" -PathType Container)) { throw "Dependências ausentes" }
+          if (-not (Test-Path -LiteralPath $readyExe -PathType Leaf)) { throw "Pasta pronta para teste ausente" }
+          $extracted = Join-Path $env:RUNNER_TEMP "chatprobe-extracted"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extracted
+          $exe = Join-Path $extracted "ChatProbe/ChatProbe.exe"
+          if ((Get-FileHash -LiteralPath $readyExe).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
+            throw "O executável extraído difere da pasta pronta para teste"
+          }
+          $version = ($release -split '-')[-1]
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw "Versão inconsistente" }
+          $bundledRelease = (Get-Content -LiteralPath (Join-Path $extracted 'ChatProbe/_internal/VERSION') -Raw).Trim()
+          if ($bundledRelease -ne $release) { throw "Rótulo de distribuição inconsistente" }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "chatprobe-smoke-data"
+          $app = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+          try {
+            if (-not $app.WaitForInputIdle(15000) -or $app.HasExited) { throw "Falha ao abrir ChatProbe" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chatprobe-windows
+          path: dist/ChatProbe-*/ChatProbe-*.zip
+          if-no-files-found: error

@@ -2,11 +2,38 @@
 
 O ChatProbe testa assistentes virtuais pela interface web. Ele simula um cliente com base em um prompt ou roteiro JSON e registra as mensagens e as respostas do bot para revisão.
 
-O roteiro JSON foi validado em homologação pelo terminal. O aplicativo Windows roda nos modos **Roteiro JSON**, **Groq** e **Ollama**, com testes simultâneos e uma fila de prompts para execução em segundo plano.
+O aplicativo para Windows executa **Roteiro JSON** ou simula o cliente com **Groq**, **Ollama** ou um **provedor de IA configurado**. A fila aceita testes simultâneos, execução em segundo plano e agendamento.
+
+## Versão 9.2.15
+
+- Selecione **MENEW** em **Produto** para usar o CNPJ vinculado e clicar no botão **MENEW** no Cortex. A opção também está disponível na Fila e na Biblioteca.
+- A triagem do Cortex detecta o pedido de relato e a seleção do produto e registra a resposta do artigo. O teste é encerrado ao detectar o encaminhamento para especialistas ou a pesquisa de satisfação.
+- **Coleções** abre um menu de ações na Biblioteca. Criação, edição, importação e seleção de coleções para a fila são feitas na janela principal.
+- Biblioteca, Fila e Histórico reaproveitam as listas já exibidas para reduzir o trabalho de renderização durante a navegação.
 
 Consulte o [mapa de andamento](docs/status-do-projeto.md) para ver as validações e as próximas entregas.
 
+## Guias
+
+- [Biblioteca de prompts](docs/fase-6-biblioteca.md)
+- [Instalação, ajuda e backup](docs/fase-7-distribuicao.md)
+- [Avaliação e regressão](docs/fase-8-avaliacao.md)
+
+## Interface desktop
+
+As abas **Teste**, **Fila de testes**, **Biblioteca**, **Histórico** e **Configurações** ficam à esquerda do cabeçalho. A versão aparece à direita, sob o nome ChatProbe. O [guia da interface](docs/fase-4-interface.md) reúne capturas dos temas, atalhos e a validação no Windows.
+
 ## Aplicativo para Windows
+
+Use o [guia do usuário](docs/guia-chatprobe.md) para instalar e configurar o aplicativo. O [changelog](CHANGELOG.md) registra as mudanças por versão. As [capturas da interface](docs/validacao-modernizacao.md) mostram os temas claro e escuro.
+
+- **Credenciais:** configure chaves nomeadas no mesmo perfil e escolha chave fixa, Round Robin, menor carga ou prioridade. As credenciais compartilham a cota do perfil.
+- **Fila:** escolha Normal ou Noturno. Use **Adicionar coleção…** para incluir os prompts compatíveis e **Ações da fila** para selecionar, remover ou limpar itens.
+- **Biblioteca:** escolha uma coleção por produto. **Salvar prompt** mantém produto e coleção e limpa título, tags e conteúdo. Para importar vários prompts em UTF-8, use **Importar JSON**. Consulte o [arquivo de exemplo](examples/prompt-import.json).
+- **Consumo:** use a régua TPM em **Configurações → Consumo**. Os cinco níveis são 2.000, 5.000, 10.000, 20.000 e 40.000 tokens por minuto. O monitor mostra o consumo de 60 s, a média e o total de 15 min, o pico e os limites locais.
+- **Recuperação:** o balão indisponível após recargas gera mais uma sessão e as duas tentativas ficam vinculadas ao teste no Histórico.
+
+O arquivo `VERSION` identifica a distribuição com data e versão no formato `DD.MM.AAAA-MAJOR.MINOR.PATCH`. O cabeçalho e o ZIP usam esse rótulo. O executável registra a parte numérica como versão do produto.
 
 Na pasta do projeto, abra o **PowerShell do Windows** com o Python para Windows disponível e rode:
 
@@ -14,49 +41,60 @@ Na pasta do projeto, abra o **PowerShell do Windows** com o Python para Windows 
 .\build-windows.ps1
 ```
 
-O script prepara o ambiente, instala o Chromium e gera `dist\ChatProbe\ChatProbe.exe`. Se o Python estiver disponível pelo comando `py`, use `.\build-windows.ps1 -Python py`. Para nomear a pasta da versão, use `-OutputDirectory 'dist/nome-da-versao'`. Para executar em outro computador Windows, copie a pasta `ChatProbe` inteira, incluindo `_internal`.
+O script prepara o ambiente e gera uma pasta por versão em `dist/ChatProbe-<data-versão>/`. Dentro dela ficam `ChatProbe-<data-versão>.zip`, `ChatProbe.exe` e `_internal/`, com as dependências do executável. Se o Python estiver disponível pelo comando `py`, use `.\build-windows.ps1 -Python py`.
 
-Após cada build bem-sucedido, `dist` fica com o novo pacote e até dois pacotes anteriores. Quando o destino já tem um pacote do ChatProbe, o script guarda a versão substituída em uma pasta `anterior-*` antes de publicar a nova.
+As versões anteriores permanecem em `dist`. Ao recompilar a mesma versão, o pacote correspondente é substituído depois de validar o novo ZIP e o executável.
 
 ### Configurar e executar um teste
 
-1. Em **Configurações → Preferências de execução**, selecione o **Modo** e informe o **Nome do cliente**. Escolha o **Modelo Ollama** ou a **Chave Groq**, conforme o modo.
+1. Em **Configurações → Aplicação**, salve a URL HTTP ou HTTPS do ambiente de teste e informe o nome padrão. O portal de homologação atual é o padrão. Em **Configurações → Provedores de IA**, selecione o modo de execução e o modelo ou chave, quando aplicável.
 2. Na aba **Teste**, selecione o **Produto**, informe a quantidade de testes e quantos podem rodar simultaneamente. Cole um **Prompt inicial** ou um **Roteiro JSON**, conforme o modo.
-3. Clique em **Executar teste**. Ao encerrar o lote, selecione um teste no campo **Resultado** para ler a conversa. Use **Abrir pasta do relatório** para localizar o JSON ou **Salvar JSON** para gravar uma cópia.
+3. Clique em **Iniciar teste**. Ao encerrar o lote, selecione um item no campo **Resultado**. Você pode selecionar partes da conversa, copiar o texto completo, ampliar o painel, abrir a pasta de relatórios ou exportar uma cópia em JSON.
 
 | Modo | Entrada | Configuração |
 | --- | --- | --- |
 | **Groq** | Prompt em linguagem natural | Chave da Groq e modelo `openai/gpt-oss-20b`. É a seleção inicial no Windows. |
 | **Ollama** | Prompt em linguagem natural | Modelo instalado no Ollama local. |
+| **Provedor de IA** | Prompt em linguagem natural | Perfil e modelo selecionados em **Configurações → Provedores de IA**. |
 | **Roteiro JSON** | Mensagem inicial e passos condicionados às respostas | Use o [roteiro de exemplo](examples/prompts/cupom-nao-impresso.json) ou cole seu próprio JSON. |
 
-Nos modos Groq e Ollama, **Máx. mensagens do cliente** controla o limite de cada sessão. O padrão é seis e inclui o nome quando o chatbot o solicita. O modelo pode encerrar antes se o objetivo for atingido. Em lotes que repetem um prompt, o ChatProbe solicita aberturas diferentes para o mesmo cenário.
+Nos modos Groq e Ollama, **Máx. mensagens do cliente** controla o limite de cada sessão. O padrão é seis e inclui o nome quando o chatbot o solicita. O modelo pode encerrar antes se o objetivo for atingido. Em lotes que repetem um prompt, o ChatProbe solicita aberturas diferentes para o mesmo cenário. Confirmações como **Ok**, **Feito**, **Sim** e **Certo** podem se repetir quando o bot avança para outra etapa. O retorno a uma etapa já respondida pode encerrar a conversa por loop.
 
-O nome e o produto iniciais são **Pedro Teste Automatizado** e **AUTOSYSTEM**. A triagem envia o CNPJ de teste, seleciona **Suporte Técnico** e escolhe o produto. Se o chatbot listar casos em aberto, o ChatProbe seleciona **Outro assunto**. Quando solicitado, envia o nome configurado. No modo JSON, o envio acontece no passo correspondente do roteiro.
+O nome e o produto iniciais são **Pedro Teste Automatizado** e **AUTOSYSTEM**. Depois do CNPJ, o ChatProbe responde à pergunta de ajuda com o relato do teste, informa o produto solicitado e captura a resposta do artigo. Em chats que ainda exibem o menu anterior, seleciona **Suporte Técnico** e o produto antes do relato. Se houver casos em aberto, seleciona **Outro assunto**. Quando solicitado, envia o nome configurado. No modo JSON, o envio acontece no passo correspondente do roteiro.
 
-Em **Configurações**, use **Escolher pasta** para definir o destino dos relatórios. O padrão no Windows é `%USERPROFILE%\ChatProbe\Resultados`. O aplicativo lembra a pasta, o modo, o modelo Ollama, o nome do cliente e o tema entre sessões.
+Para testar Menew, selecione **MENEW** em **Produto** na aba **Teste**. Na fila, use **MENEW** como produto padrão ou adicione prompts de uma coleção **MENEW**. Cada teste desse produto usa o CNPJ vinculado e clica no botão **MENEW** quando ele aparece no menu do Cortex.
 
-Em **Configurações → Chaves de API**, selecione o provedor, informe um nome e cole a chave para salvar. Você pode cadastrar várias chaves de Groq, OpenAI, Anthropic ou Google Gemini. A chave que já estava cadastrada aparece como **Padrão**. As chaves ficam no Gerenciador de Credenciais do Windows. Para a Groq, selecione uma chave e clique em **Testar conexão** para validar o acesso à lista de modelos. [Criar uma chave da Groq](https://console.groq.com/keys)
+Em **Configurações → Armazenamento**, use **Escolher pasta** para definir o destino dos relatórios. O padrão no Windows é `%USERPROFILE%\ChatProbe\Resultados`. O aplicativo lembra a pasta, o modo, o modelo Ollama, o nome do cliente e o tema entre sessões.
 
-Se a Groq recusar uma chamada por limite de tokens ou de requisições, o ChatProbe interrompe o lote, exibe o motivo e preserva as mensagens capturadas. [Limites da Groq](https://console.groq.com/docs/rate-limits)
+Em **Configurações → Provedores de IA**, selecione o modo **Provedor de IA** e abra **Gerenciar provedores**. Escolha o perfil e abra **Gerenciar chaves** para cadastrar uma ou mais chaves. Selecione uma chave e clique em **Testar conexão**. Para carregar a lista de modelos, use **Testar conexão** no perfil. As chaves do modo **Groq** direto podem ser adicionadas ao perfil Groq original por **Importar chave Groq**. [Criar uma chave da Groq](https://console.groq.com/keys)
+
+Se o provedor recusar uma chamada por cota, o ChatProbe pode aguardar e retomar conforme o perfil. Quando a espera excede a configuração, o lote para e preserva os resultados. [Limites da Groq](https://console.groq.com/docs/rate-limits)
 
 ### Executar com Ollama
 
 1. Abra o Ollama no mesmo computador que executa o ChatProbe. Se precisar instalar um modelo, execute `ollama pull qwen3:4b`.
-2. Na aba **Configurações**, selecione **Ollama** no campo **Modo** e escolha um modelo instalado em **Modelo Ollama**.
-3. Preencha o **Prompt inicial**, defina **Máx. mensagens do cliente** e clique em **Executar teste**. Comece com um teste simultâneo para conferir o tempo de resposta do modelo.
+2. Em **Configurações → Provedores de IA**, selecione **Ollama** no campo **Modo** e escolha um modelo instalado em **Modelo Ollama**.
+3. Preencha o **Prompt inicial**, defina **Máx. mensagens do cliente** e clique em **Iniciar teste**. Comece com um teste simultâneo para conferir o tempo de resposta do modelo.
 
 O ChatProbe acessa o Ollama em `http://127.0.0.1:11434` e gera as mensagens do cliente sem chave de API. O Chromium usa a rede para acessar o chat de homologação. [Instalar o Ollama](https://ollama.com/download)
 
-### Testes noturnos
+### Fila de testes
 
-Na aba **Testes noturnos**, escreva um prompt inicial e clique em **Adicionar à fila**. Repita para cada cenário. Para editar um item, selecione-o e clique em **Salvar alterações** depois de alterar o texto. A fila fica salva e usa o modo, o modelo e o nome definidos em **Configurações**. No modo JSON, adicione um roteiro por item.
+Na aba **Fila de testes**, escreva um prompt inicial e clique em **Adicionar à fila**. Repita para cada cenário. Escolha um título opcional, use **Ampliar editor** para prompts longos e salve as alterações. **Subir** e **Descer** mudam a ordem da fila preservando o texto. A fila fica salva e usa o modo, o modelo e o nome definidos em **Configurações**. No modo JSON, adicione um roteiro por item.
 
 Clique em **Executar fila** para iniciar um teste por item, com o Chromium em segundo plano. Mantenha o computador acordado durante a execução. O JSON é atualizado a cada teste encerrado. Use **Ver conversas** para abrir os resultados no aplicativo.
 
-Nas duas abas de execução, **Pausar** deixa os testes ativos terminarem e suspende o início dos próximos. **Retomar** libera a fila. **Parar** encerra o lote após as operações em andamento e salva as conversas capturadas.
+Nas abas de execução, **Pausar** suspende novos testes e interações em pontos seguros. **Retomar** revalida as cotas. **Parar** cancela as esperas e preserva as conversas capturadas e os itens pendentes. Use **Controle de execução** para ajustar intervalos, cotas e tentativas. A fila também pode ser agendada ou recuperada pelo SQLite. Consulte o [guia da Fase 3](docs/fase-3-execucao.md).
 
 Para rodar a janela desktop diretamente no ambiente do WSL já preparado com Playwright e Chromium, use `python -m app.desktop` na raiz do projeto.
+
+## Histórico de testes
+
+Abra **Histórico** para pesquisar, filtrar e comparar execuções do SQLite local. Selecione um resultado para ler o prompt original, conferir os eventos e ampliar a conversa. É possível preparar uma nova execução, enviar prompts à fila, importar relatórios JSON anteriores e exportar uma seleção em JSON, Markdown ou CSV. Consulte o [guia do Histórico](docs/fase-5-historico.md).
+
+## Configurar provedores de IA
+
+Em **Configurações → Provedores de IA**, cadastre um perfil e selecione um modelo. Use o modo **Provedor de IA** para executar com o perfil padrão ou escolher outro nas abas **Teste** e **Fila de testes**. Há predefinições para APIs compatíveis com Chat Completions, Ollama, Google Gemini e Anthropic Claude. Os adaptadores Gemini e Claude ainda aguardam validação com contas reais. Consulte o [guia da Fase 2](docs/fase-2-provedores.md).
 
 ## Interface Streamlit
 
@@ -68,7 +106,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run app/app.py --server.address 127.0.0.1
 ```
 
-Abra `http://localhost:8501`, use o roteiro de exemplo ou cole seu JSON e clique em **Executar teste**. O Chromium abre durante a execução. Ao terminar, confira a conversa e use **Baixar JSON** para guardar o resultado.
+A interface usa a mesma URL salva nas preferências do desktop ou o portal padrão. Abra `http://localhost:8501`, use o roteiro de exemplo ou cole seu JSON e clique em **Executar teste**. O Chromium abre durante a execução. Ao terminar, confira a conversa e use **Baixar JSON** para guardar o resultado.
 
 Se o Chromium ainda não estiver instalado, rode `python -m playwright install chromium`. Em uma instalação nova do WSL, também pode ser necessário rodar `python -m playwright install-deps chromium`.
 
@@ -120,14 +158,16 @@ Cada teste abre um navegador com contexto próprio. O aplicativo respeita a quan
 
 | Status no JSON | Significado |
 | --- | --- |
-| `completed` | O teste chegou ao fim do roteiro, ao limite de mensagens ou ao encerramento indicado pelo modelo. |
+| `completed` | O teste chegou ao fim do roteiro, ao limite de mensagens ou ao encerramento indicado pelo modelo. Confira `termination_reason` para distinguir os casos. |
 | `interrupted` | A conversa parou antes de cumprir um passo do roteiro ou de conseguir uma resposta adequada para avançar. |
 | `error` | Uma falha impediu a conclusão do teste. |
-| `rate_limited` | A Groq recusou uma chamada por limite. |
-| `paused` | Uma sessão ativa foi encerrada após outra sessão do mesmo lote atingir o limite da Groq. |
+| `rate_limited` | O provedor recusou uma chamada por limite de API. |
+| `paused` | Uma sessão ativa foi encerrada após outra sessão do mesmo lote atingir o limite de API. |
 | `stopped` | O usuário interrompeu a execução com **Parar**. |
 
-O relatório de lote registra o total de testes, a quantidade simultânea, os testes que não iniciaram e as conversas encerradas. O relatório noturno também inclui a fila de prompts na ordem de execução. Use o status e o histórico de mensagens para revisar o atendimento. A avaliação automática por critério está no roadmap.
+O relatório de lote registra o total de testes, a quantidade simultânea, os testes que não iniciaram e as conversas encerradas. O relatório noturno também inclui a fila de prompts na ordem de execução. O campo `termination_reason` distingue conclusão, loop, limite de mensagens, interrupção, erro técnico e limite de API. A aprovação do atendimento depende da revisão dos critérios e das mensagens capturadas.
+
+A conversa exibe horários locais. O JSON registra início, fim, duração em segundos e horários de envio e captura em UTC. O SQLite é criado no primeiro teste ao lado das preferências, em `%LOCALAPPDATA%\ChatProbe\chatprobe.sqlite3` no Windows e normalmente em `~/.config/ChatProbe/chatprobe.sqlite3` no Linux. Ele guarda testes, mensagens e eventos à medida que ocorrem. Os relatórios JSON continuam disponíveis e o banco e os relatórios devem permanecer fora do Git. Consulte o [formato dos relatórios e a validação no Windows](docs/fase-1-fundacao.md).
 
 ## Ferramentas
 
@@ -189,7 +229,7 @@ Mantenha credenciais, arquivos de sessão e relatórios com dados internos fora 
 ## Roadmap
 
 - [x] Validar a triagem e uma conversa com roteiro JSON em homologação pelo terminal.
-- [x] Implementar a janela desktop, os modos Groq e Ollama e a fila de testes noturnos.
+- [x] Implementar a janela desktop, os modos Groq e Ollama e a fila de testes.
 - [ ] Validar os modos do aplicativo Windows e o isolamento das sessões simultâneas em homologação.
 - [ ] Avaliar critérios e comparar execuções com base nas evidências das conversas.
 
