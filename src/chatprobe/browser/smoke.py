@@ -19,11 +19,12 @@ else:
 
 DEFAULT_REPLY_SELECTOR = "p[lwc-20emgi50k8t]"
 DEFAULT_PRODUCT = "AUTOSYSTEM"
-MENEW_PRODUCT = "MENEW"
 MENEW_CNPJ = "29715444000195"
+ALTERNATE_PRODUCTS = ("DEGUST", "MENEW", "NEEMO", "TASTE ONE", "Plugg.to", "Linx Commerce")
+SHARED_PRODUCTS = ("D-TEF", "QR LINX", "CONECTIVIDADE")
 PRODUCT_OPTIONS = (
     DEFAULT_PRODUCT, "SELLER", "Emsys", "Posto Facil", "Autosystem Ipiranga",
-    "EMSYS", "Emporio", "D-TEF", "QR LINX", "CONECTIVIDADE", MENEW_PRODUCT,
+    "EMSYS", "Emporio", *SHARED_PRODUCTS, *ALTERNATE_PRODUCTS,
 )
 DEFAULT_CNPJ = "13041197000159"
 DEFAULT_CUSTOMER_NAME = "Pedro Teste Automatizado"
@@ -133,6 +134,12 @@ def chat_choice(chat, label):
     ).filter(visible=True)
 
 
+def product_test_cnpj(product, configured_cnpj):
+    if product.casefold() in {name.casefold() for name in ALTERNATE_PRODUCTS}:
+        return MENEW_CNPJ
+    return configured_cnpj
+
+
 class ChatLauncherUnavailable(RuntimeError):
     def __init__(self):
         super().__init__("O balão do chat não apareceu após as recargas.")
@@ -189,8 +196,10 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
             messages = [*messages, args.customer_name or DEFAULT_CUSTOMER_NAME]
 
     product = args.product.strip()
-    is_menew = product.casefold() == MENEW_PRODUCT.casefold()
-    cnpj = MENEW_CNPJ if is_menew else args.cnpj.strip()
+    cnpj = product_test_cnpj(product, args.cnpj.strip())
+    uses_alternate_menu = cnpj == MENEW_CNPJ and product.casefold() in {
+        name.casefold() for name in (*ALTERNATE_PRODUCTS, *SHARED_PRODUCTS)
+    }
     if not re.fullmatch(r"[0-9]{14}", cnpj):
         parser.error("Informe um CNPJ de teste com 14 dígitos.")
     if not product:
@@ -289,20 +298,20 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
             log("CNPJ enviado. Aguardando o pedido do relato ou o menu de atendimento.")
             checkpoint()
             first_step = new_reason.or_(support)
-            if is_menew:
+            if uses_alternate_menu:
                 first_step = first_step.or_(product_option)
             try:
                 wait_for_triage_step(first_step, other_subject, log)
             except PlaywrightTimeoutError:
-                if is_menew:
-                    raise SystemExit("O chat não pediu o relato nem exibiu a opção MENEW após o CNPJ.") from None
+                if uses_alternate_menu:
+                    raise SystemExit(f'O chat não pediu o relato nem exibiu a opção "{product}" após o CNPJ.') from None
                 raise SystemExit("O CNPJ foi enviado, mas o chat não pediu o relato nem exibiu Suporte Técnico.") from None
 
             def click_product():
                 option = exact_product if exact_product.count() else product_option
                 option.first.click(timeout=15_000)
 
-            product_first = is_menew and product_option.count()
+            product_first = uses_alternate_menu and product_option.count()
             product_after_issue = not (product_first or support.count())
             if not product_after_issue:
                 checkpoint()
@@ -343,7 +352,7 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                 log(f'Aguardando o pedido do produto "{product}" após o relato.')
                 try:
                     next_step = product_option.or_(handoff)
-                    if not is_menew:
+                    if not uses_alternate_menu:
                         next_step = next_step.or_(product_request)
                     wait_for_triage_step(next_step, other_subject, log)
                     if handoff.count():
@@ -360,7 +369,8 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                     if product_option.count():
                         before = capture.snapshot(outgoing)
                         click_product()
-                    elif not is_menew and product_request.count() and not other_products.count() and textbox.is_editable(timeout=2_000):
+                    elif (not uses_alternate_menu and product_request.count() and not other_products.count()
+                          and textbox.is_editable(timeout=2_000)):
                         textbox.fill(product, timeout=15_000)
                         before = capture.snapshot(outgoing)
                         send.click(timeout=15_000)

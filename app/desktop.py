@@ -586,7 +586,8 @@ class ChatProbeWindow:
         ttk.Label(identity, textvariable=self.cnpj_feedback, style="PanelWarning.TLabel").grid(
             row=2, column=0, columnspan=2, sticky="w",
         )
-        ttk.Label(identity, text="MENEW usa o CNPJ vinculado ao produto.", style="PanelMuted.TLabel").grid(
+        ttk.Label(identity, text="Produtos exclusivos do menu alternativo usam o CNPJ vinculado.",
+                  style="PanelMuted.TLabel", wraplength=360).grid(
             row=3, column=0, columnspan=2, sticky="w",
         )
 
@@ -1155,7 +1156,9 @@ class ChatProbeWindow:
         draft = self.rerun_draft if not nightly else None
         customer_name = draft.customer_name if draft else self.customer_name_field.get().strip()
         product = (self.night_product if nightly else self.product_field).get().strip()
-        cnpj = smoke.MENEW_CNPJ if not nightly and product == smoke.MENEW_PRODUCT else self.save_cnpj()
+        cnpj = None if nightly else smoke.product_test_cnpj(product, None)
+        if cnpj is None:
+            cnpj = self.save_cnpj()
         if cnpj is None:
             self.status.set("Confira o CNPJ de teste em Configurações.")
             return

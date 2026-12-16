@@ -1,10 +1,25 @@
 import unittest
 from unittest.mock import Mock
 
-from src.chatprobe.browser.smoke import CNPJ_REQUEST, ISSUE_REQUEST, PRODUCT_REQUEST, wait_for_triage_step
+from src.chatprobe.browser.smoke import (
+    CNPJ_REQUEST, DEFAULT_CNPJ, ISSUE_REQUEST, MENEW_CNPJ, PRODUCT_OPTIONS, PRODUCT_REQUEST,
+    product_test_cnpj, wait_for_triage_step,
+)
 
 
 class TriageTests(unittest.TestCase):
+    def test_products_from_the_alternate_menu_use_the_expected_cnpj(self):
+        exclusive = ("DEGUST", "MENEW", "NEEMO", "TASTE ONE", "Plugg.to", "Linx Commerce")
+        shared = ("QR LINX", "D-TEF", "CONECTIVIDADE")
+        self.assertTrue(set(exclusive + shared).issubset(PRODUCT_OPTIONS))
+        for product in exclusive:
+            with self.subTest(product=product):
+                self.assertEqual(product_test_cnpj(product.lower(), DEFAULT_CNPJ), MENEW_CNPJ)
+        for product in shared:
+            with self.subTest(product=product):
+                self.assertEqual(product_test_cnpj(product, DEFAULT_CNPJ), DEFAULT_CNPJ)
+                self.assertEqual(product_test_cnpj(product, MENEW_CNPJ), MENEW_CNPJ)
+
     def setUp(self):
         self.destination = Mock()
         self.visible = self.destination.filter.return_value

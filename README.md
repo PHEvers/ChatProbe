@@ -4,9 +4,9 @@ O ChatProbe testa assistentes virtuais pela interface web. Ele simula um cliente
 
 O aplicativo para Windows executa **Roteiro JSON** ou simula o cliente com **Groq**, **Ollama** ou um **provedor de IA configurado**. A fila aceita testes simultâneos, execução em segundo plano e agendamento.
 
-## Versão 9.2.15
+## Versão 9.2.16
 
-- Selecione **MENEW** em **Produto** para usar o CNPJ vinculado e clicar no botão **MENEW** no Cortex. A opção também está disponível na Fila e na Biblioteca.
+- **DEGUST**, **MENEW**, **NEEMO**, **TASTE ONE**, **Plugg.to** e **Linx Commerce** usam automaticamente o CNPJ alternativo. Os produtos estão disponíveis no Teste, na Fila e na Biblioteca.
 - A triagem do Cortex detecta o pedido de relato e a seleção do produto e registra a resposta do artigo. O teste é encerrado ao detectar o encaminhamento para especialistas ou a pesquisa de satisfação.
 - **Coleções** abre um menu de ações na Biblioteca. Criação, edição, importação e seleção de coleções para a fila são feitas na janela principal.
 - Biblioteca, Fila e Histórico reaproveitam as listas já exibidas para reduzir o trabalho de renderização durante a navegação.
@@ -62,7 +62,7 @@ Nos modos Groq e Ollama, **Máx. mensagens do cliente** controla o limite de cad
 
 O nome e o produto iniciais são **Pedro Teste Automatizado** e **AUTOSYSTEM**. Depois do CNPJ, o ChatProbe responde à pergunta de ajuda com o relato do teste, informa o produto solicitado e captura a resposta do artigo. Em chats que ainda exibem o menu anterior, seleciona **Suporte Técnico** e o produto antes do relato. Se houver casos em aberto, seleciona **Outro assunto**. Quando solicitado, envia o nome configurado. No modo JSON, o envio acontece no passo correspondente do roteiro.
 
-Para testar Menew, selecione **MENEW** em **Produto** na aba **Teste**. Na fila, use **MENEW** como produto padrão ou adicione prompts de uma coleção **MENEW**. Cada teste desse produto usa o CNPJ vinculado e clica no botão **MENEW** quando ele aparece no menu do Cortex.
+Para testar um produto do menu alternativo, selecione o nome em **Produto** na aba **Teste**. Na Fila, escolha o produto padrão ou adicione prompts de uma coleção do produto. **QR LINX**, **D-TEF** e **CONECTIVIDADE** usam o **CNPJ de teste** em **Configurações → Geral**. Informe o CNPJ alternativo nesse campo para testar esses três produtos pelo mesmo menu do Cortex.
 
 Em **Configurações → Armazenamento**, use **Escolher pasta** para definir o destino dos relatórios. O padrão no Windows é `%USERPROFILE%\ChatProbe\Resultados`. O aplicativo lembra a pasta, o modo, o modelo Ollama, o nome do cliente e o tema entre sessões.
 

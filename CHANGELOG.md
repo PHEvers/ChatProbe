@@ -1,5 +1,9 @@
 # Changelog
 
+## 16.12.2026-9.2.16
+
+- O menu alternativo do Cortex inclui DEGUST, NEEMO, TASTE ONE, Plugg.to e Linx Commerce, além de MENEW. QR LINX, D-TEF e CONECTIVIDADE aceitam o CNPJ alternativo nas configurações.
+
 ## 15.12.2026-9.2.15
 
 - O produto MENEW pode ser usado em testes, coleções e filas. A triagem usa o CNPJ vinculado e seleciona MENEW no menu do Cortex.
