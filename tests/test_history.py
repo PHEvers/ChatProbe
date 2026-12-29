@@ -229,7 +229,8 @@ class HistoryTkTests(unittest.TestCase):
                 root.geometry("800x620")
                 app.tabs.select(app.history_tab)
                 view = app.history
-                wait_for(lambda: len(view.listing.get_children()) == 2)
+                app.history_workspace.tabs.select(view)
+                wait_for(lambda: len(view.listing.get_children()) == 2 and view.listing.winfo_ismapped())
                 self.assertTrue(view.listing.winfo_ismapped())
                 self.assertTrue(view.export_button.winfo_ismapped())
                 view.query.insert(0, "Confirme")

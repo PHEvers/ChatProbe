@@ -178,7 +178,7 @@ class ProviderRunnerTests(unittest.TestCase):
         provider = Provider(profile, "test-secret")
         events = Queue()
 
-        def chat(argv, *, log, scenario, next_message, turns, on_turn):
+        def chat(argv, *, log, scenario, next_message, turns, on_turn, on_stage=None):
             self.assertEqual(next_message(turns), "Meu cupom não saiu.")
             turns.append({"message": "Meu cupom não saiu.", "replies": ["Entendido."]})
             self.assertIsNone(next_message(turns))

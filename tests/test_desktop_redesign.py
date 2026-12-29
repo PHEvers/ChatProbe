@@ -190,7 +190,7 @@ class TkTests(unittest.TestCase):
         expanded = view.expand()
         self.assertEqual(expanded.messages, view.messages)
         expanded.copy()
-        self.assertIn("Chatbot\n  Resposta", self.root.clipboard_get())
+        self.assertIn("CHATBOT:\n\n  Resposta", self.root.clipboard_get())
 
 
     def test_conversation_search_can_navigate_and_keep_the_full_transcript(self):

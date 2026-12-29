@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict
 import sqlite3
 from math import ceil
+from hashlib import sha256
 from time import monotonic
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Condition, Event, Lock
@@ -17,6 +18,7 @@ from src.chatprobe.browser.replies import message_text_key
 from src.chatprobe.browser.timing import ExecutionTiming
 from src.chatprobe.browser.version import VERSION
 from src.chatprobe.storage.sqlite_store import RunStore
+from src.chatprobe.runner.persona import customer_scenario
 from src.chatprobe.runner.consumption import ConsumptionLedger, ExecutionOptions, LocalQuotaError, generate_with_controls, quota_scopes
 from src.chatprobe.storage.queues import QueueStore
 from src.chatprobe.storage.history_metadata import public_detail, public_settings, public_url
@@ -145,6 +147,24 @@ class OpeningVariations:
             return True
 
 
+def attempt_failure(error):
+    if isinstance(error, BatchStopped):
+        return "stopped", "interrupted", "manual"
+    if isinstance(error, BatchPaused):
+        return "paused", "api_limit", "api"
+    if isinstance(error, LocalQuotaError):
+        return "rate_limited", "local_quota", "api"
+    if isinstance(error, smoke.ChatLauncherUnavailable):
+        return "error", "chat_launcher_unavailable", "browser"
+    failure = error if isinstance(error, ProviderError) else provider_failure(error)
+    if failure:
+        code = str(failure.code)
+        return ("rate_limited" if code == "rate_limit" else "error"), code, "api"
+    if type(error).__module__.startswith("playwright"):
+        return "error", type(error).__name__, "browser"
+    return "error", type(error).__name__, "application"
+
+
 def run_test(number, url, scenario, objective, key, paused, events, *, product=smoke.DEFAULT_PRODUCT,
              customer_name=None, opening_variations=None, ollama_model=None, headless=False,
              max_customer_messages=DEFAULT_MAX_CUSTOMER_MESSAGES, control=None, store=None, batch_id=None, ai_provider=None,
@@ -164,8 +184,12 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
     name_sent = False
     provider = ai_provider.profile.name if ai_provider else "Ollama" if ollama_model else "Groq"
     generate = ai_provider.generate if ai_provider else legacy_provider(key, ollama_model) if key or ollama_model else None
+    persona = customer_scenario(objective) if generate and objective else None
     usage = {}
     test_id = None
+    active_attempt = None
+    attempt_phases = {}
+    stage = "browser_start"
     mode = "ai" if ai_provider else "ollama" if ollama_model else "groq" if key else "json"
     history_context = history_context or {}
     prompt = history_context.get("prompt_text")
@@ -178,6 +202,7 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
         ]}, ensure_ascii=False)
     history = {"title": history_context.get("title"), "prompt_text": prompt,
                "product": product, "url": public_url(url), "application_version": VERSION,
+               "tags": history_context.get("tags", []),
                "execution_type": history_context.get("execution_type", "single"),
                "source_test_id": history_context.get("source_test_id"),
                "settings": public_settings({"customer_name": customer_name or smoke.DEFAULT_CUSTOMER_NAME,
@@ -204,7 +229,7 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
 
     def save_turn(turn_number, turn):
         if store is not None:
-            persist(store.save_turn, test_id, turn_number, turn)
+            persist(store.save_turn, test_id, turn_number, turn, active_attempt)
         if execution is not None:
             events.put(("turn", (number, turn_number, dict(turn))))
 
@@ -234,6 +259,14 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
         nonlocal last_send
         last_send = monotonic()
 
+    def stage_reached(location, duration=None):
+        nonlocal stage
+        stage = location
+        if duration is not None:
+            attempt_phases[location] = round(duration, 3)
+        if store is not None:
+            persist(store.event, test_id, location)
+
     def progress(message):
         nonlocal status, detail, reason
         if message.startswith("Roteiro interrompido:"):
@@ -260,6 +293,8 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
             name_sent = True
             progress("O chatbot pediu o nome. Enviando o nome configurado.")
             return customer_name or smoke.DEFAULT_CUSTOMER_NAME
+        if persona and not history:
+            return persona.opening
         variation = opening_variations if not history else None
         options = {}
         for attempt in range(2):
@@ -269,7 +304,8 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
             if variation is not None:
                 options["opening_variation"] = variation.context(number)
             decision = generate_with_controls(
-                generate, objective, history, {"product": product, **options}, ledger=ledger,
+                generate, persona.instructions if persona else objective, history,
+                {"product": product, **options}, ledger=ledger,
                 scopes=scopes, test_id=test_id, policy=policy, checkpoint=checkpoint, wait_for=wait_for,
                 records=api_calls, model=metadata["model"],
             )
@@ -309,42 +345,77 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
             browser_options["check_stop"] = control.check_stop
         if store is not None or execution is not None:
             browser_options["on_turn"] = save_turn
+        if store is not None:
+            browser_options["on_stage"] = stage_reached
         if policy.interaction_seconds:
             browser_options["before_message"] = before_message
             browser_options["on_send"] = record_send
         for attempt in (1, 2):
             checkpoint()
+            active_attempt = attempt
+            attempt_phases = {}
+            stage = "browser_start"
             if execution is not None:
                 events.put(("test_attempt", (number, attempt)))
             attempt_timing = ExecutionTiming()
             prior_requests = len(api_calls)
+            prior_turns = len(turns)
+            prior_waits = waits.copy()
+            attempt_record = {"id": uuid4().hex, "attempt": attempt, "started_at": attempt_timing.started_at,
+                              "status": "running", "browser": "Chromium", "retry": attempt > 1}
+            if store is not None:
+                persist(store.save_attempt, test_id, attempt_record)
+            if ledger and test_id:
+                persist(ledger.capture, test_id, attempt, "start" if attempt == 1 else "retry", scopes)
+            attempt_error = None
             try:
                 smoke.main(args, log=progress, scenario=scenario, turns=turns,
                            next_message=next_message if generate else None, **browser_options)
-            except smoke.ChatLauncherUnavailable as error:
-                attempts.append({"attempt": attempt, **attempt_timing.fields(), "status": "error",
-                                 "reason": "chat_launcher_unavailable", "detail": str(error),
-                                 "requests": len(api_calls) - prior_requests})
-                if store is not None:
-                    persist(store.save_attempt, test_id, attempts[-1])
-                if attempt == 2:
-                    raise
-                wait_for(policy.launcher_retry_seconds, "Balão indisponível · tentativa 2/2 em")
-                progress("Reabrindo em uma nova sessão · tentativa 2/2")
             except (Exception, SystemExit) as error:
-                attempts.append({"attempt": attempt, **attempt_timing.fields(), "status": "error",
-                                 "reason": type(error).__name__, "requests": len(api_calls) - prior_requests})
-                if store is not None:
-                    persist(store.save_attempt, test_id, attempts[-1])
-                raise
+                attempt_error = error
+                trial_status, trial_reason, category = attempt_failure(error)
+                attempt_record.update(status=trial_status, reason=trial_reason, category=category,
+                                      detail=public_detail(str(error), key, ai_provider.key if ai_provider else None), stage=stage)
+                http_status = getattr(error, "http_status", None)
+                if type(http_status) is int:
+                    attempt_record["http_status"] = http_status
             else:
                 if turns and (terminal := smoke.terminal_reply_reason(turns[-1]["replies"])):
                     status, reason, detail = "completed", terminal, ""
-                attempts.append({"attempt": attempt, **attempt_timing.fields(), "status": status,
-                                 "reason": reason, "requests": len(api_calls) - prior_requests})
+                attempt_record.update(status=status, reason=reason, recovered=attempt > 1 and status == "completed")
+            finally:
+                calls = api_calls[prior_requests:]
+                token_usage = {}
+                for call in calls:
+                    for metric, amount in (call.get("token_usage") or {}).items():
+                        token_usage[metric] = token_usage.get(metric, 0) + amount
+                credential = getattr(ai_provider, "name", None)
+                if credential:
+                    attempt_record["credential_id"] = sha256(f"{metadata['id']}:{credential}".encode()).hexdigest()[:20]
+                attempt_record.update(
+                    timing=attempt_phases, known_tokens=token_usage.get("total_tokens"), token_usage=token_usage,
+                    estimated_tokens=sum(call["estimated_tokens"] for call in calls) if calls else None,
+                    api_limits=sum(call.get("outcome") == "rate_limit" for call in calls),
+                    http_429=sum(call.get("http_status") == 429 for call in calls),
+                    requests_ok=sum(call.get("outcome") == "ok" for call in calls),
+                    requests_failed=sum(call.get("outcome") not in (None, "ok") for call in calls),
+                    http_retries=sum(call.get("attempt", 1) > 1 for call in calls),
+                    **attempt_timing.fields(), requests=len(calls), interactions=len(turns)-prior_turns,
+                    wait_seconds={label: round(value-prior_waits.get(label, 0), 3)
+                                  for label, value in waits.items() if value != prior_waits.get(label)},
+                )
+                attempts.append(attempt_record)
                 if store is not None:
-                    persist(store.save_attempt, test_id, attempts[-1])
+                    persist(store.save_attempt, test_id, attempt_record)
+                if ledger and test_id:
+                    phase = "api_failure" if attempt_record.get("category") == "api" else "finish"
+                    persist(ledger.capture, test_id, attempt, phase, scopes)
+            if attempt_error is None:
                 break
+            if not isinstance(attempt_error, smoke.ChatLauncherUnavailable) or attempt == 2:
+                raise attempt_error
+            wait_for(policy.launcher_retry_seconds, "Balão indisponível — tentativa 2/2 em")
+            progress("Reabrindo em uma nova sessão — tentativa 2/2")
     except smoke.ChatLauncherUnavailable as error:
         status, reason, detail = "error", "chat_launcher_unavailable", str(error)
     except BatchStopped:
@@ -352,7 +423,10 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
     except LocalQuotaError as error:
         paused.set()
         status, reason, detail = "rate_limited", "local_quota", str(error)
-        events.put(("limit", detail))
+        label = history["title"] or f"Teste {number}"
+        model = metadata.get("model") if metadata else None
+        provider_label = f"{provider} / {model}" if model else provider
+        events.put(("limit", f"{label} ({provider_label}). {detail}"))
     except ProviderError as error:
         detail = str(error)
         if error.code == "rate_limit":
@@ -413,6 +487,10 @@ def run_batch(url, total, parallel, events, *, scenario=None, objective="", key=
     paused = Event()
     policy = execution or ExecutionOptions()
     queues = None
+    failed = False
+    completed_ids = []
+    ledger = None
+    scopes = []
     run_control = control if control is not None else BatchControl()
     guided = bool(ai_provider or key or ollama_model)
     opening_variations = OpeningVariations() if guided and test_inputs is None and total > 1 else None
@@ -493,15 +571,21 @@ def run_batch(url, total, parallel, events, *, scenario=None, objective="", key=
                         result = future.result()
                         if queues:
                             queues.set_item(queue_id, position, result["status"], result)
+                            if result.get("id") and result.get("attempts"):
+                                completed_ids.append((result["id"], result["attempts"][-1]["attempt"]))
                         events.put(("result", result))
     except BatchStopped:
         pass
     except Exception as error:
-        events.put(("batch_error", str(error)))
+        failed = True
+        events.put(("batch_error", public_detail(str(error), key, getattr(ai_provider, "key", None))))
     finally:
         try:
             if queues:
-                queues.close(queue_id, queue_owner)
+                queues.close(queue_id, queue_owner, failed=failed)
+                if ledger and completed_ids:
+                    test_id, attempt = completed_ids[-1]
+                    ledger.capture(test_id, attempt, "batch_finish", scopes)
         except (OSError, sqlite3.Error):
             events.put(("storage_error", "Falha ao fechar o registro da fila. Os itens poderão ser recuperados."))
         finally:

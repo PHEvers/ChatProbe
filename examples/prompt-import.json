@@ -1,12 +1,7 @@
 [
   {
-    "titulo": "Rejeição 1106 - Relato direto",
-    "tags": ["Fiscal", "NFC-e", "1106"],
-    "prompt": "Estou com a rejeição 1106. Como resolvo?"
-  },
-  {
-    "titulo": "Rejeição 1106 - Combustível específico",
-    "tags": ["Fiscal", "Combustível"],
-    "prompt": "O erro ocorre apenas nas vendas de um combustível específico."
+    "title": "Título do cenário de teste",
+    "tags": ["Tag 1", "Tag 2"],
+    "prompt": "CARACTERÍSTICAS DO CLIENTE:\nDescreva brevemente o perfil do cliente, seu comportamento, conhecimento técnico e familiaridade com o sistema.\n\nRELATO INICIAL:\nInforme exatamente a primeira mensagem que o cliente deverá enviar ao chatbot.\n\nFRASES DE CONTEXTUALIZAÇÃO:\n1. Primeira informação complementar.\n2. Segunda informação complementar.\n3. Terceira informação complementar.\n4. Quarta informação complementar.\n5. Quinta informação complementar."
   }
 ]

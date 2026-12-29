@@ -1,4 +1,6 @@
-# Guia do ChatProbe 9.2
+# Guia do ChatProbe
+
+Para consultar lotes, importar históricos e avaliar a estabilidade da execução, veja [Histórico operacional](historico-operacional.md). 9.2
 
 ## Primeiro teste
 

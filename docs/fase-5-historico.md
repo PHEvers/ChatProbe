@@ -1,5 +1,7 @@
 # Fase 5 do ChatProbe
 
+Para lotes, tentativas, relatórios operacionais e migração 9, consulte o [guia do Histórico operacional](historico-operacional.md).
+
 A aba **Histórico** fica entre **Fila de testes** e **Configurações**. Use `Alt+3` para abrir o Histórico e `Alt+4` para acessar Configurações. A tela Teste organiza os controles à esquerda e mantém o prompt sobre a conversa à direita.
 
 ## Pesquisar e abrir resultados

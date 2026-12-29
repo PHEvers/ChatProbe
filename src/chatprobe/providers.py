@@ -50,10 +50,11 @@ ERRORS = {
 
 
 class ProviderError(Exception):
-    def __init__(self, code, retry_after=None, *, daily=False, message=None):
+    def __init__(self, code, retry_after=None, *, daily=False, message=None, http_status=None):
         self.code = code
         self.retry_after = retry_after
         self.daily = daily
+        self.http_status = http_status
         super().__init__(message or ERRORS[code])
 
 
@@ -201,7 +202,7 @@ class Provider:
                 else:
                     code = "endpoint" if 300 <= status < 400 or status == 405 else "response"
             raise ProviderError(code, retry_after_seconds(error.headers.get("Retry-After")),
-                                daily=daily, message=message) from None
+                                daily=daily, message=message, http_status=status) from None
         except (TimeoutError, URLError, OSError, HTTPException) as error:
             timeout = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
             raise ProviderError("timeout" if timeout else "connection") from None

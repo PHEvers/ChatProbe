@@ -78,6 +78,9 @@ def token_usage(data, input_key, output_key, total_key=None):
     fields = {"input_tokens": data.get(input_key), "output_tokens": data.get(output_key)}
     if total_key:
         fields["total_tokens"] = data.get(total_key)
+    cached = data.get("prompt_tokens_details")
+    fields["cached_tokens"] = (cached.get("cached_tokens") if isinstance(cached, dict)
+                                else data.get("cachedContentTokenCount", data.get("cache_read_input_tokens")))
     counts = {key: value for key, value in fields.items() if type(value) is int and value >= 0}
     if "total_tokens" not in counts and {"input_tokens", "output_tokens"} <= counts.keys():
         counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]

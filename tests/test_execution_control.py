@@ -101,6 +101,44 @@ class LedgerTests(unittest.TestCase):
             self.ledger.reserve(scope, 11)
         self.assertGreater(estimate_tokens("😀", [], {}), estimate_tokens("a", [], {}))
 
+    def test_quota_diagnostic_reports_actual_blocking_rule_and_wait_budget(self):
+        scopes = [("account-label-not-for-display", Quota(rpd=1))]
+        first, _ = self.ledger.reserve(scopes, 1)
+        self.ledger.finish(first, {"total_tokens": 1}, "ok")
+
+        with self.assertRaises(LocalQuotaError) as caught:
+            generate_with_controls(
+                lambda *_: self.fail("Provider should not be called"),
+                "teste", [], {}, ledger=self.ledger, scopes=scopes, test_id=None,
+                policy=ExecutionOptions(max_wait=900), checkpoint=lambda: None,
+                wait_for=lambda *_: self.fail("Wait exceeds budget"), records=[], clock=self.clock,
+            )
+        detail = str(caught.exception)
+        self.assertIn("Cota configurada no ChatProbe", detail)
+        self.assertIn("24 h", detail)
+        self.assertIn("15 min", detail)
+        self.assertIn("Liberação estimada", detail)
+        self.assertIn("A próxima chamada não foi enviada", detail)
+        self.assertNotIn("account-label-not-for-display", detail)
+
+    def test_provider_balance_and_cooldown_are_distinguished(self):
+        scope = [("service", Quota())]
+        self.ledger.observe_headers({
+            "x-ratelimit-remaining-tokens": "1",
+            "x-ratelimit-limit-tokens": "100",
+            "x-ratelimit-reset-tokens": "120s",
+        }, "service", None, "m")
+        explanations = []
+        self.assertEqual(self.ledger.reserve(scope, 10, on_wait=lambda cause, _: explanations.append(cause)),
+                         (None, 120))
+        self.assertIn("O provedor informou saldo de 1 tokens", explanations[-1])
+        self.clock.advance(120)
+        request, _ = self.ledger.reserve(scope, 10)
+        self.ledger.finish(request, {}, "rate_limit", cooldown=("service", 30))
+        self.assertEqual(self.ledger.reserve(scope, 10, on_wait=lambda cause, _: explanations.append(cause)),
+                         (None, 30))
+        self.assertIn("espera compartilhada", explanations[-1])
+
     def test_retries_and_retry_after_are_persisted(self):
         records = []
         waits = []

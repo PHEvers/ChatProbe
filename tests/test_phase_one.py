@@ -119,8 +119,8 @@ class PersistenceTests(unittest.TestCase):
         RunStore(self.path)
         self.assertEqual(self.query("PRAGMA user_version"), [(len(MIGRATIONS),)])
         self.assertEqual(self.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"),
-                         [(name,) for name in ("api_cooldowns", "api_provider_quotas", "api_requests", "api_scopes", "credential_usage", "evaluation_baselines", "evaluation_reviews", "evaluation_rubrics", "evaluations", "events",
-                                                "execution_queues", "library_collections", "messages", "prompt_revisions", "prompts", "queue_items", "test_attempts", "tests")])
+                         [(name,) for name in ("api_cooldowns", "api_provider_quotas", "api_requests", "api_scopes", "attempt_turns", "batch_history", "credential_usage", "evaluation_baselines", "evaluation_reviews", "evaluation_rubrics", "evaluations", "events",
+                                                "execution_queues", "library_collections", "messages", "prompt_revisions", "prompts", "queue_items", "quota_history", "test_attempts", "tests")])
 
     def test_migrates_version_one_preserving_data(self):
         with closing(sqlite3.connect(self.path)) as connection, connection:
@@ -147,7 +147,7 @@ class PersistenceTests(unittest.TestCase):
         events = Queue()
         waiting = Barrier(2)
 
-        def chat(argv, *, log, scenario, next_message, turns, on_turn):
+        def chat(argv, *, log, scenario, next_message, turns, on_turn, on_stage=None):
             self.assertEqual(argv[0], "https://example.invalid/chat")
             log("Triagem concluída.")
             turn = {"message": "Teste de impressão", "sent_at": utc_now(),

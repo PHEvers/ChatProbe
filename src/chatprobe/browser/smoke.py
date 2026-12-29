@@ -146,7 +146,7 @@ class ChatLauncherUnavailable(RuntimeError):
 
 
 def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, checkpoint=None,
-         on_turn=None, before_message=None, on_send=None, check_stop=None):
+         on_turn=None, before_message=None, on_send=None, check_stop=None, on_stage=None):
     timing = ExecutionTiming()
     interruption = ""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -211,10 +211,14 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
     if turns is None:
         turns = []
     checkpoint()
+    browser_start = monotonic()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chromium" if args.headless else None,
                                              headless=args.headless)
         try:
+            if on_stage:
+                on_stage("browser_launch_seconds", monotonic()-browser_start)
+            load_start = monotonic()
             page = browser.new_page()
             if use_events:
                 page.add_init_script(LISTEN_FOR_SUPPORT)
@@ -295,6 +299,9 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                     input("Confira o painel no Chromium e pressione Enter para fechar. ")
                 raise SystemExit(f"Triagem de CNPJ: não consegui acessar {stage}.") from None
 
+            if on_stage:
+                on_stage("chat_load_seconds", monotonic()-load_start)
+            triage_start = monotonic()
             log("CNPJ enviado. Aguardando o pedido do relato ou o menu de atendimento.")
             checkpoint()
             first_step = new_reason.or_(support)
@@ -324,6 +331,8 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                     wait_for_triage_step(new_reason, other_subject, log)
                 except PlaywrightTimeoutError:
                     raise SystemExit(f'O chat não liberou o relato após selecionar o produto "{product}".') from None
+                if on_stage:
+                    on_stage("triage_seconds", monotonic()-triage_start)
                 log("Triagem concluída. O bot pediu o motivo do contato.")
             if args.setup_only:
                 if not args.non_interactive:
@@ -380,6 +389,8 @@ def main(argv=None, log=print, *, scenario=None, next_message=None, turns=None, 
                     raise SystemExit(f'O chat não permitiu informar o produto "{product}" após o relato.') from None
                 if on_send is not None:
                     on_send()
+                if on_stage:
+                    on_stage("triage_seconds", monotonic()-triage_start)
                 log(f'Triagem concluída. O produto "{product}" foi informado.')
                 return before
 

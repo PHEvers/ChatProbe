@@ -1,6 +1,5 @@
 """Interface da Biblioteca local."""
 
-import json
 import sqlite3
 import tkinter as tk
 from dataclasses import replace
@@ -9,6 +8,7 @@ from tkinter import filedialog, ttk
 from uuid import uuid4
 
 from src.chatprobe.browser.smoke import PRODUCT_OPTIONS
+from src.chatprobe.browser.version import RESOURCE_ROOT
 from src.chatprobe.desktop_preferences import write_text_atomically
 from src.chatprobe.desktop_layout import InlinePanel, SummaryCards, update_tree_rows
 from src.chatprobe.desktop_prompt import PromptEditor
@@ -474,9 +474,11 @@ class LibraryView(ttk.Frame):
             self.report(lambda: write_text_atomically(target, export_library(rows, target.suffix.lower())))
 
     def copy_example(self):
-        model = [{"titulo": "Rejeição 1106", "tags": ["Fiscal"], "prompt": "Estou com a rejeição 1106."}]
+        model = self.report(lambda: (RESOURCE_ROOT / "examples/prompt-import.json").read_text(encoding="utf-8"))
+        if model is None:
+            return
         self.clipboard_clear()
-        self.clipboard_append(json.dumps(model, ensure_ascii=False, indent=2))
+        self.clipboard_append(model)
         self.status.set("Modelo JSON copiado.")
 
     def import_file(self, *, json_only=False):

@@ -24,7 +24,7 @@ from src.chatprobe.chat_url import validate_chat_url
 from src.chatprobe.desktop_conversation import ConversationView
 from src.chatprobe.desktop_keys import KeysTab
 from src.chatprobe.desktop_execution import ExecutionDialog, TPM_PRESETS
-from src.chatprobe.desktop_history import HistoryView
+from src.chatprobe.desktop_batch_history import HistoryWorkspace
 from src.chatprobe.desktop_evaluation import evaluate_automatic, evaluate_selection
 from src.chatprobe.desktop_support import SupportView, check_startup, setup_assistant
 from src.chatprobe.desktop_library import LibraryView
@@ -43,7 +43,6 @@ from src.chatprobe.providers import PRESETS, Provider, ProviderError, ProviderPr
 from src.chatprobe.runner import batch
 from src.chatprobe.runner.reports import TERMINATION_LABELS, execution_summary, legacy_conversation
 from src.chatprobe.storage.sqlite_store import DEFAULT_DATABASE, RunStore
-from src.chatprobe.storage.history import HistoryStore
 from src.chatprobe.storage.queues import QueueStore, scheduled_timestamp
 from src.chatprobe.runner.consumption import (ConsumptionLedger, ExecutionOptions, NIGHT_OPTIONS, quota_tpm)
 from src.chatprobe.windows_credentials import WindowsCredentials
@@ -107,6 +106,7 @@ class ChatProbeWindow:
         self.last_metrics = 0
         try:
             self.queue_store = QueueStore(RunStore(DEFAULT_DATABASE, timeout=0.1))
+            self.queue_store.store.recover_individuals()
         except (OSError, sqlite3.Error):
             pass
         self.provider_fields = []
@@ -171,9 +171,11 @@ class ChatProbeWindow:
         self.open_folder_button.pack(side="right")
         columns.pack(fill="both", expand=True)
         self.build_night_tab(self.queue_tab)
-        self.history = HistoryView(self.history_tab, HistoryStore(self.queue_store.store) if self.queue_store else None,
-                                   self.stage_history, self.enqueue_history, running=lambda: self.running)
-        self.history.pack(fill="both", expand=True)
+        self.history_workspace = HistoryWorkspace(
+            self.history_tab, self.queue_store.store if self.queue_store else None,
+            self.stage_history, self.enqueue_history, running=lambda: self.running)
+        self.history_workspace.pack(fill="both", expand=True)
+        self.history = self.history_workspace.history
         self.executions_tab = ttk.Button(self.history.review_tools, text="Execuções", style="Primary.TButton",
                                          command=self.history.refresh)
         self.executions_tab.pack(side="left", padx=(0, 4))
@@ -218,7 +220,7 @@ class ChatProbeWindow:
 
     def select_page(self, page):
         if page is self.history_tab:
-            self.history.refresh()
+            self.history_workspace.refresh()
 
     def open_history_review(self, section):
         if not self.history.listing.selection():
@@ -447,6 +449,9 @@ class ChatProbeWindow:
         self.night_limit_label = ttk.Label(parameters, text="Máx. interações")
         self.night_limit = ttk.Entry(parameters, width=4)
         self.night_limit.insert(0, str(batch.DEFAULT_MAX_CUSTOMER_MESSAGES))
+        ttk.Label(parameters, text="Nome do lote (opcional)").pack(side="left", padx=(12, 5))
+        self.night_batch_title = ttk.Entry(parameters, width=16)
+        self.night_batch_title.pack(side="left", fill="x", expand=True)
 
         self.execution_summary_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.execution_summary_text, style="Subtitle.TLabel",
@@ -734,7 +739,7 @@ class ChatProbeWindow:
             (self.test_settings_icon, "settings", "active"),
         ):
             Navigation.paint_icon(icon, ICONS[mask], palette[color])
-        self.history.apply_palette(palette)
+        self.history_workspace.apply_palette(palette)
         self.library.editor.apply_palette(palette)
         if getattr(self, "consumption_chart", None) and self.consumption_chart.winfo_exists():
             self.consumption_chart.apply_palette(palette)
@@ -777,7 +782,7 @@ class ChatProbeWindow:
     def library_reference(self, row, run=None):
         return {"library_collection_name": self.library.library.collection_name(row[1]) if self.library.library else "", "library_prompt_id": str(row[0]), "library_collection_id": row[1],
                 "library_prompt_version": row[3], "library_collection_run_id": run,
-                "library_expected": row[2].expected, "library_product": row[2].product}
+                "library_expected": row[2].expected, "library_product": row[2].product, "tags": [tag.strip() for tag in row[2].tags.split(",") if tag.strip()]}
 
     def load_library_prompt(self, row):
         if self.running:
@@ -864,6 +869,7 @@ class ChatProbeWindow:
         key = "library_collection" if collection else "library_prompt"
         self.history.filters = {key: str(identifier)}
         self.history.page = 0
+        self.history_workspace.tabs.select(self.history)
         self.tabs.select(self.history_tab)
 
     def stage_history(self, record):
@@ -947,12 +953,14 @@ class ChatProbeWindow:
         if self.running or self.night_queue.prompt_editor.expanded:
             return
         if any(not item.get("prompt_text") or HISTORY_MODES.get(item["mode"]) != self.mode for item in records):
-            self.history.status.set("Selecione testes com prompt original e com o mesmo modo de execução da fila.")
+            message = "Selecione testes com prompt original e com o mesmo modo de execução da fila."
+            self.history_workspace.status.set(message)
+            self.history.status.set(message)
             return
         if messagebox.askyesno("Enviar à fila", f"Adicionar {len(records)} teste(s) com as condições atuais da fila?",
                                parent=self.root) and self.night_queue.append_history(records):
             self.tabs.select(self.queue_tab)
-            self.status.set(f"{len(records)} teste(s) adicionado(s) à fila.")
+            self.status.set(f"{len(records)} teste(s) adicionado(s). Revise o produto, o ambiente e o provedor antes de executar.")
 
     def verify_history_provider(self, options, start):
         draft = self.rerun_draft
@@ -1240,10 +1248,15 @@ class ChatProbeWindow:
                 self.status.set("O SQLite está indisponível para a fila persistente.")
                 return
             try:
+                source_batches = {origin.get("source_batch_id") for origin in self.night_queue.origins
+                                  if isinstance(origin, dict) and origin.get("source_batch_id")}
+                snapshot.update(batch_title=self.night_batch_title.get(), version=VERSION,
+                                source_batch_id=next(iter(source_batches)) if len(source_batches) == 1 else None)
                 identifier = self.queue_store.create(snapshot, prompts, scheduled)
             except (OSError, sqlite3.Error):
                 self.status.set("Falha ao registrar a fila no SQLite.")
                 return
+            self.night_batch_title.delete(0, 'end')
             if scheduled is not None:
                 self.indicators.set_state("Aguardando horário", "warning")
                 self.status.set("Fila agendada. Mantenha o aplicativo aberto e o computador ligado.")
@@ -1628,6 +1641,11 @@ class ChatProbeWindow:
             self.run_control.audit("resume")
             self.indicators.set_state("Em execução", "active")
             self.run_status.set("")
+        if self.queue_store and self.queue_id:
+            try:
+                self.queue_store.set_paused(self.queue_id, self.queue_owner, not self.run_control.ready.is_set())
+            except (OSError, sqlite3.Error):
+                self.status.set("O estado da pausa não pôde ser gravado no histórico.")
         self.update_run_buttons()
 
     def stop_batch(self):
@@ -1684,7 +1702,9 @@ class ChatProbeWindow:
                 elif kind == "limit":
                     if value not in self.warning.get():
                         previous = self.warning.get()
-                        self.warning.set(f"{previous} {value} Nenhum novo teste será iniciado neste lote.".strip())
+                        next_steps = ("Para continuar os itens pendentes, abra Mais opções → Recuperar ou cancelar fila."
+                                      if self.queue_id else "Inicie outro teste quando o limite for liberado.")
+                        self.warning.set(f"{previous} {value} {next_steps}".strip())
                 elif kind == "storage_error":
                     previous = self.warning.get()
                     if value not in previous:
@@ -1802,7 +1822,7 @@ class ChatProbeWindow:
         if identifiers and self.history.history:
             self.history.submit(lambda: evaluate_automatic(self.history.history, identifiers), lambda _: None)
         if self.tabs.select() is self.history_tab:
-            self.history.refresh()
+            self.history_workspace.refresh()
         self.last_metrics = 0
         self.refresh_metrics()
         completed = sum(result["termination_reason"] == "completed" for result in self.results.values())
@@ -1823,7 +1843,13 @@ class ChatProbeWindow:
             title = "Lote parado"
         summary = f"{completed}/{self.total} teste(s) concluído(s)."
         if completed != self.total:
-            summary += f" {len(self.results) - completed} com outros motivos de encerramento. {pending} não iniciado(s)."
+            limited = sum(result["status"] == "rate_limited" for result in self.results.values())
+            errors = sum(result["status"] == "error" for result in self.results.values())
+            other = len(self.results) - completed - limited - errors
+            outcomes = [f"{count} {label}" for count, label in (
+                (limited, "com limite de consumo"), (errors, "com erro"),
+                (other, "com outro encerramento"), (pending, "não iniciado(s)")) if count]
+            summary += " " + " · ".join(outcomes) + "."
         try:
             path = self.write_report(self.report)
         except (OSError, ValueError) as error:

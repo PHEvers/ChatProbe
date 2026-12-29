@@ -21,6 +21,10 @@ O ChatProbe executou um roteiro JSON e registrou uma conversa com o AutoSystem e
 
 O teste em homologação confirmou o fluxo observado do AutoSystem. A captura usa os eventos do chat e recorre aos parágrafos visíveis quando necessário. A resposta é considerada concluída após três segundos sem alteração.
 
+## Histórico operacional — 9.2.18
+
+A fila registra o plano, as tentativas e as conversas progressivamente. A aba Histórico reúne os resultados, a transferência por JSON, a cópia em TXT e os indicadores por versão. A validação em homologação dos provedores e tempos reais permanece no roteiro de testes. Veja [Histórico operacional](historico-operacional.md).
+
 ## Próximas entregas
 
 1. **Validar o aplicativo Windows em homologação.** Rodar o roteiro do cupom pelo `ChatProbe.exe` e conferir os turnos e o JSON salvo.

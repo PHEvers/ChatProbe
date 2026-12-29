@@ -221,9 +221,9 @@ def parse_simplified(document):
         try:
             if not isinstance(item, dict):
                 raise ValueError("Esperado um objeto.")
-            title, prompt, tags = item.get("titulo"), item.get("prompt"), item.get("tags")
+            title, prompt, tags = item.get("title", item.get("titulo")), item.get("prompt"), item.get("tags")
             if not isinstance(title, str) or not title.strip():
-                raise ValueError("Informe titulo como texto não vazio.")
+                raise ValueError("Informe title ou titulo como texto não vazio.")
             if not isinstance(prompt, str) or not prompt.strip():
                 raise ValueError("Informe prompt como texto não vazio.")
             if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):

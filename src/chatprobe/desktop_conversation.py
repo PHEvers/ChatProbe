@@ -19,6 +19,10 @@ class ConversationView(ttk.Frame):
         super().__init__(parent, style="Rounded.TFrame" if searchable else "TFrame",
                          padding=(10, 8) if searchable else 0)
         self.messages = []
+        self.raw_messages = ()
+        self.show_times = True
+        self.show_events = True
+        self.auto_scroll = True
         self.searchable = searchable
         self.matches = []
         self.match_index = 0
@@ -63,7 +67,9 @@ class ConversationView(ttk.Frame):
         self.copy_menu = tk.Menu(self, tearoff=False)
         self.copy_menu.add_command(label="Copiar seleção", command=lambda: self.text.event_generate("<<Copy>>"))
         self.copy_menu.add_command(label="Copiar conversa completa", command=self.copy)
-        self.copy_menu.add_command(label="Selecionar texto", command=self.toggle_selection)
+        self.copy_menu.add_command(label="Texto simples", command=self.toggle_selection)
+        self.copy_menu.add_command(label="Ir ao início", command=self.scroll_to_start)
+        self.copy_menu.add_command(label="Ir ao final", command=self.scroll_to_end)
         self.canvas.bind("<Up>", lambda _: self.canvas.yview_scroll(-1, "units"))
         self.canvas.bind("<Down>", lambda _: self.canvas.yview_scroll(1, "units"))
         self.canvas.bind("<Prior>", lambda _: self.canvas.yview_scroll(-1, "pages"))
@@ -91,6 +97,30 @@ class ConversationView(ttk.Frame):
         self.search_entry.bind("<Return>", lambda _: self.move_match(1))
         self.search_entry.bind("<Shift-Return>", lambda _: self.move_match(-1))
         self.search_entry.bind("<Escape>", lambda _: self.query.set(""))
+        display = ttk.Menubutton(bar, text="Visualização")
+        display.grid(row=0, column=5, padx=(5, 0))
+        menu = tk.Menu(display, tearoff=False)
+        menu.add_command(label="Alternar conversa / texto simples", command=self.toggle_selection)
+        menu.add_command(label="Ir ao início", command=self.scroll_to_start)
+        menu.add_command(label="Ir ao final", command=self.scroll_to_end)
+        self.display_vars = {}
+        for key, label in (("show_times", "Exibir horários"), ("show_events", "Exibir eventos"),
+                           ("auto_scroll", "Acompanhar novas mensagens")):
+            variable = tk.BooleanVar(master=self, value=True)
+            self.display_vars[key] = variable
+            menu.add_checkbutton(label=label, variable=variable,
+                                 command=lambda key=key: self.change_display(key))
+        display.configure(menu=menu)
+
+    def change_display(self, key):
+        setattr(self, key, self.display_vars[key].get())
+        self.set_messages(self.raw_messages, follow=True)
+
+    def scroll_to_start(self):
+        self.shown_widget().yview_moveto(0)
+
+    def shown_widget(self):
+        return self.text if self.selectable else self.canvas
 
     def focus_search(self, event=None):
         self.search_entry.focus_set()
@@ -279,9 +309,13 @@ class ConversationView(ttk.Frame):
         self.set_messages(messages, follow=follow)
 
     def set_messages(self, messages, *, follow=False):
+        self.raw_messages = tuple(messages)
+        messages = [(role, text, stamp if self.show_times else "") for role, text, stamp in messages
+                    if role != "detail" or self.show_events]
         if messages == self.messages:
             return
-        follow_bottom = follow and self.canvas.yview()[1] >= .98
+        position, end = self.shown_widget().yview()
+        follow_bottom = follow and self.auto_scroll and end >= .98
         self.messages = messages
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
@@ -294,25 +328,24 @@ class ConversationView(ttk.Frame):
             longest = max([heading, *message.split("\n")], key=len)
             tag = f"bubble_{number}"
             self.bubbles.append((tag, role, self.body_font.measure(longest[:150])))
+            self.text.insert("end", heading + ":\n\n", (f"{role}_speaker",))
             start = self.text.index("end-1c")
-            self.text.insert("end", message, (role, tag))
+            self.text.insert("end", message)
             self.message_ranges.append((start, self.text.index("end-1c")))
-            self.text.insert("end", "\n", (role, tag))
-            self.text.insert("end", heading + "\n", (f"{role}_speaker", tag))
+            self.text.insert("end", "\n")
             self.text.insert("end", "\n", ("separator",))
         self.resize()
         self.text.tag_raise("sel")
         self.text.configure(state="disabled")
-        self.text.yview_moveto(0)
+        self.text.yview_moveto(1 if follow_bottom else position if follow else 0)
         if self.searchable and self.query.get().strip():
             self.find_matches()
             self.display_matches(jump=not follow)
         else:
             self.draw_bubbles()
-            if follow_bottom or not follow:
-                self.canvas.yview_moveto(1 if follow_bottom else 0)
+            self.canvas.yview_moveto(1 if follow_bottom else position if follow else 0)
         if self.expanded is not None:
-            self.expanded.set_messages(messages, follow=follow)
+            self.expanded.set_messages(self.raw_messages, follow=follow)
 
     def select_all(self, event=None):
         self.text.tag_add("sel", "1.0", "end-1c")
@@ -322,8 +355,8 @@ class ConversationView(ttk.Frame):
         if not self.messages:
             return
         text = "\n\n".join(
-            f"{SPEAKERS[role]}" + (f" · {timestamp}" if timestamp else "") + f"\n{message}"
-            for role, message, timestamp in self.messages
+            f"{'CLIENTE' if role == 'user' else 'CHATBOT'}:\n\n{message}"
+            for role, message, _ in self.raw_messages if role in {"user", "bot"}
         )
         self.clipboard_clear()
         self.clipboard_append(text)
@@ -353,9 +386,20 @@ class ConversationView(ttk.Frame):
         if self.palette:
             self.expanded.apply_palette(self.palette)
             popup.configure(background=self.palette["canvas"])
-        self.expanded.set_messages(self.messages)
+        for key in ("show_times", "show_events", "auto_scroll"):
+            value = getattr(self, key)
+            setattr(self.expanded, key, value)
+            if self.searchable:
+                self.expanded.display_vars[key].set(value)
+        self.expanded.set_messages(self.raw_messages)
+        if self.selectable:
+            self.expanded.toggle_selection()
         if self.searchable:
             self.expanded.query.set(self.query.get())
+        position = self.shown_widget().yview()[0]
+        child = self.expanded
+        self.update_idletasks()
+        child.shown_widget().yview_moveto(position)
 
         def close(event=None):
             self.expanded = None

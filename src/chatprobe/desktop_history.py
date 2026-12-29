@@ -84,7 +84,8 @@ class HistoryDetail(ttk.Frame):
         self.data = PromptEditor(tabs, title=False, expandable=False, readonly=True)
         self.prompt = PromptEditor(tabs, title=False, readonly=True)
         self.events = PromptEditor(tabs, title=False, expandable=False, readonly=True)
-        self.conversation = ConversationView(tabs)
+        self.conversation = ConversationView(tabs, searchable=True)
+        self.tabs = tabs
         for widget, name in ((self.data, "Dados"), (self.prompt, "Prompt"),
                              (self.conversation, "Conversa"), (self.events, "Eventos")):
             tabs.add(widget, text=name, padding=6)
@@ -94,6 +95,9 @@ class HistoryDetail(ttk.Frame):
         self.copy_conversation.pack(side="left")
         self.expand_conversation = ttk.Button(tools, text="Ampliar", command=self.conversation.expand)
         self.expand_conversation.pack(side="left", padx=5)
+        self.attempt = ttk.Combobox(tools, width=19, state="readonly")
+        self.attempt.pack(side="left")
+        self.attempt.bind("<<ComboboxSelected>>", self.show_attempt)
         self.clear()
 
     def clear(self):
@@ -101,6 +105,8 @@ class HistoryDetail(ttk.Frame):
         self.data.set_value("Selecione um teste na lista.")
         self.prompt.set_value("")
         self.events.set_value("")
+        self.attempt.configure(values=(), state="disabled")
+        self.attempt.set("")
         self.conversation.show()
         self.copy_conversation.state(["disabled"])
         self.expand_conversation.state(["disabled"])
@@ -114,7 +120,7 @@ class HistoryDetail(ttk.Frame):
         for trial in record.get("attempts", ()):
             status = ("Balão do chat indisponível" if trial.get("reason") == "chat_launcher_unavailable"
                       else STATUS.get(trial.get("status"), trial.get("status")))
-            lines.append(f"{display_time(trial.get('started_at'))} · Tentativa {trial['attempt']}/2 · "
+            lines.append(f"{display_time(trial.get('started_at'))} · Tentativa {trial['attempt']} · "
                          f"{status} · {seconds(trial.get('duration_seconds'))} · {trial.get('requests', 0)} chamadas")
         for call in record["api_calls"]:
             measured = call.get("actual")
@@ -124,8 +130,21 @@ class HistoryDetail(ttk.Frame):
                          f"turno {known(call.get('interaction'))} · {seconds(call.get('processing_seconds'))} · "
                          f"tokens medidos {known(measured)} · estimados {known(call.get('estimated'))}")
         self.events.set_value("\n".join(lines) or "Nenhum evento disponível.")
-        self.conversation.show(record["turns"])
-        state = ["!disabled"] if record["turns"] else ["disabled"]
+        self.record = record
+        attempts = record.get("attempts", [])
+        self.attempt.configure(values=("Conversa final", *(f"Tentativa {item['attempt']}" for item in attempts)),
+                               state="readonly" if attempts else "disabled")
+        self.attempt.current(0)
+        self.show_attempt()
+
+    def show_attempt(self, event=None):
+        index = self.attempt.current()
+        record = self.record
+        trial = record["attempts"][index-1] if index > 0 else None
+        turns = trial.get("turns", []) if trial else record["turns"]
+        detail = "" if turns or not trial else "Nenhuma conversa registrada nesta tentativa."
+        self.conversation.show(turns, detail)
+        state = ["!disabled"] if turns else ["disabled"]
         self.copy_conversation.state(state)
         self.expand_conversation.state(state)
 
@@ -161,6 +180,7 @@ class HistoryView(ttk.Frame):
         self.summary.pack(fill="x", pady=(0, 8))
         header = ttk.Frame(self, style="Panel.TFrame", padding=8)
         header.pack(fill="x", pady=(0, 6))
+        self.bind("<Configure>", lambda event: self.fit_summary(event.height, header))
         self.query = ttk.Entry(header, width=21)
         ttk.Label(header, text="Cenário ou prompt", style="Panel.TLabel").pack(side="left", padx=(0, 8))
         self.query.pack(side="left", fill="x", expand=True, padx=(0, 5))
@@ -186,7 +206,7 @@ class HistoryView(ttk.Frame):
         self.compare_button = ttk.Button(actions, text="Comparar", command=lambda: self.retrieve(self.compare))
         self.export_button = ttk.Menubutton(actions, text="Exportar")
         menu = tk.Menu(self.export_button, tearoff=False)
-        for label, fmt in (("JSON", "json"), ("Markdown", "md"), ("CSV", "csv")):
+        for label, fmt in (("JSON", "json"), ("Texto simples", "txt"), ("Markdown", "md"), ("CSV", "csv")):
             menu.add_command(label=label, command=lambda fmt=fmt: self.export(fmt))
         self.export_button.configure(menu=menu)
         self.delete_button = ttk.Button(actions, text="Excluir", command=self.delete)
@@ -233,6 +253,13 @@ class HistoryView(ttk.Frame):
         self.listing.bind("<<TreeviewSelect>>", self.selection_changed)
         self.actions_for(())
         self.timer = self.after(80, self.poll)
+
+    def fit_summary(self, height, header):
+        visible = bool(self.summary.winfo_manager())
+        if height < 430 and visible:
+            self.summary.pack_forget()
+        elif height >= 430 and not visible:
+            self.summary.pack(fill="x", pady=(0, 8), before=header)
 
     def destroy(self):
         self.after_cancel(self.timer)
@@ -379,7 +406,8 @@ class HistoryView(ttk.Frame):
         dialog.grab_set()
         labels = {"from": "Início a partir de", "to": "Início até", "product": "Produto", "provider": "Provedor",
                   "model": "Modelo", "status": "Status", "execution_type": "Tipo de execução",
-                  "version": "Versão", "batch": "ID do lote"}
+                  "version": "Versão", "batch": "ID do lote", "environment": "URL do ambiente",
+                  "reason": "Motivo registrado"}
         entries = {}
         for row, (key, label) in enumerate(labels.items()):
             ttk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=2)

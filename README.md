@@ -4,7 +4,13 @@ O ChatProbe testa assistentes virtuais pela interface web. Ele simula um cliente
 
 O aplicativo para Windows executa **Roteiro JSON** ou simula o cliente com **Groq**, **Ollama** ou um **provedor de IA configurado**. A fila aceita testes simultâneos, execução em segundo plano e agendamento.
 
-## Versão 9.2.16
+## Versão 9.2.18
+
+- **Histórico** reúne visão geral, lotes, testes individuais e desempenho operacional.
+- Cada fila pode receber um nome e mantém o cenário original e suas tentativas. Copie a conversa em texto simples, exporte em TXT ou troque históricos em JSON.
+- O prompt estruturado preserva o relato inicial do cliente e orienta o uso dos fatos complementares durante a conversa.
+
+### Melhorias de produto da versão 9.2.16
 
 - **DEGUST**, **MENEW**, **NEEMO**, **TASTE ONE**, **Plugg.to** e **Linx Commerce** usam automaticamente o CNPJ alternativo. Os produtos estão disponíveis no Teste, na Fila e na Biblioteca.
 - A triagem do Cortex detecta o pedido de relato e a seleção do produto e registra a resposta do artigo. O teste é encerrado ao detectar o encaminhamento para especialistas ou a pesquisa de satisfação.
@@ -15,6 +21,7 @@ Consulte o [mapa de andamento](docs/status-do-projeto.md) para ver as validaçõ
 
 ## Guias
 
+- [Histórico de lotes e desempenho operacional](docs/historico-operacional.md)
 - [Biblioteca de prompts](docs/fase-6-biblioteca.md)
 - [Instalação, ajuda e backup](docs/fase-7-distribuicao.md)
 - [Avaliação e regressão](docs/fase-8-avaliacao.md)

@@ -1,5 +1,19 @@
 # Changelog
 
+## 18.12.2026-9.2.19
+
+- Fila informa o motivo da espera, previsão de liberação e orçamento de espera nas interrupções por cota.
+
+## 17.12.2026-9.2.18
+
+- Histórico de lotes com plano preservado, importação e exportação, reexecução pela fila e comparação.
+- Tentativas progressivas com conversas próprias, snapshots de cotas e indicadores operacionais por versão.
+- Visualizador com cópia em texto simples, navegação de lote e busca na conversa.
+
+## 16.12.2026-9.2.17
+
+- O modelo de importação da Biblioteca mantém título, tags e prompt e inclui perfil do cliente, relato literal e contextualização.
+
 ## 16.12.2026-9.2.16
 
 - O menu alternativo do Cortex inclui DEGUST, NEEMO, TASTE ONE, Plugg.to e Linx Commerce, além de MENEW. QR LINX, D-TEF e CONECTIVIDADE aceitam o CNPJ alternativo nas configurações.
