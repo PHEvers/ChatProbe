@@ -1,7 +1,9 @@
 """Temas dos controles Tk e ttk da janela desktop."""
 
 import sys
-from tkinter import PhotoImage, Toplevel, font, ttk
+from tkinter import Toplevel, font, ttk
+
+from src.chatprobe.desktop_graphics import icon_image, rounded_image
 
 
 DARK_THEME = "chatprobe-dark"
@@ -12,9 +14,9 @@ LISTBOX_OPTIONS = {
 }
 PALETTES = {
     LIGHT_THEME: {
-        "canvas": "#f1f5f9", "surface": "#ffffff", "field": "#f8fafc",
-        "text": "#0f172a", "muted": "#475569", "border": "#d5dfec",
-        "hover": "#e5edff", "selected": "#dbeafe", "accent": "#2563eb",
+        "canvas": "#f2f5fa", "surface": "#ffffff", "field": "#f7f9fc",
+        "text": "#182337", "muted": "#53637a", "border": "#cdd7e5",
+        "hover": "#edf2fb", "selected": "#e1ebfb", "accent": "#2857bb",
         "accent_hover": "#1d4ed8", "cyan": "#0891b2", "violet": "#7c3aed",
         "warning": "#92400e", "success": "#047857", "error": "#be123c",
         "selection_text": "#1d4ed8", "active": "#1d4ed8",
@@ -22,9 +24,9 @@ PALETTES = {
         "bot_speaker": "#065f46", "bot_message": "#dff8f0",
     },
     DARK_THEME: {
-        "canvas": "#0b1120", "surface": "#172338", "field": "#101b2d",
-        "text": "#f8fafc", "muted": "#a2b3cc", "border": "#2b3e58",
-        "hover": "#263c59", "selected": "#243e62", "accent": "#2563eb",
+        "canvas": "#101621", "surface": "#1a2332", "field": "#131b28",
+        "text": "#edf2fa", "muted": "#aebbd0", "border": "#344358",
+        "hover": "#29374e", "selected": "#2a4062", "accent": "#3d64c5",
         "accent_hover": "#1d4ed8", "cyan": "#22d3ee", "violet": "#a78bfa",
         "warning": "#fbbf24", "success": "#34d399", "error": "#fb7185",
         "selection_text": "#2563eb", "active": "#93c5fd",
@@ -32,6 +34,37 @@ PALETTES = {
         "bot_speaker": "#a7f3d0", "bot_message": "#183b3b",
     },
 }
+
+
+def enable_windows_dpi():
+    """Render at the Windows system DPI before Tk opens its first window."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    try:
+        # System awareness matches Tk's process-wide font scaling.
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        ctypes.windll.user32.SetProcessDPIAware()
+
+
+def update_windows_caption(window, dark):
+    if sys.platform != "win32" or not window.winfo_ismapped():
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        top = ctypes.windll.user32.GetAncestor
+        top.argtypes = (wintypes.HWND, wintypes.UINT)
+        top.restype = wintypes.HWND
+        attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+        value = wintypes.BOOL(dark)
+        attribute(top(window.winfo_id(), 2), 20, ctypes.byref(value), ctypes.sizeof(value))
+    except (AttributeError, OSError):
+        pass
 
 
 class ThemedDialog(Toplevel):
@@ -49,24 +82,7 @@ class ThemedDialog(Toplevel):
             return
         theme = self.style.theme_use()
         self.configure(background=self.style.lookup("TFrame", "background"))
-        if sys.platform == "win32" and self.winfo_ismapped():
-            self.update_caption(theme == DARK_THEME)
-
-    def update_caption(self, dark):
-        import ctypes
-        from ctypes import wintypes
-
-        try:
-            top = ctypes.windll.user32.GetAncestor
-            top.argtypes = (wintypes.HWND, wintypes.UINT)
-            top.restype = wintypes.HWND
-            attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
-            attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
-            handle = top(self.winfo_id(), 2)
-            value = wintypes.BOOL(dark)
-            attribute(handle, 20, ctypes.byref(value), ctypes.sizeof(value))
-        except (AttributeError, OSError):
-            pass
+        update_windows_caption(self, theme == DARK_THEME)
 
 
 class DesktopTheme:
@@ -78,21 +94,19 @@ class DesktopTheme:
                       font.nametofont("TkDefaultFont", root=root).actual("family"))
         font.nametofont("TkDefaultFont", root=root).configure(family=family, size=10)
         self.navigation_images = []
+        self.scale = max(1, min(3, float(root.tk.call('tk', 'scaling')) * .75))
+        root.bind('<Map>', self.update_caption, add='+')
         for theme, colors in PALETTES.items():
             if theme not in self.style.theme_names():
                 self.style.theme_create(theme, parent="clam", settings=self.settings(colors, family))
                 self.style.theme_settings(theme, self.navigation_settings(colors))
 
     def navigation_settings(self, colors):
+        radius = round(8 * self.scale)
+
         def pill(fill, outline=None, *, size=42):
-            image = PhotoImage(master=self.root, width=size, height=size)
-            for y in range(size):
-                dy = max(0, 10 - y, y - (size - 11))
-                left = 10 - int((100 - dy * dy) ** .5)
-                image.put(outline or fill, to=(left, y, size - left, y + 1))
-                if outline and 0 < y < size - 1:
-                    inset = 10 - int(max(0, 81 - dy * dy) ** .5)
-                    image.put(fill, to=(inset, y, size - inset, y + 1))
+            extent = round(size * self.scale)
+            image = rounded_image(self.root, extent, extent, radius, fill, outline)
             self.navigation_images.append(image)
             return image
 
@@ -113,8 +127,34 @@ class DesktopTheme:
             tone: (pill(colors["field"], colors[tone], size=32), pill(colors["field"], colors["border"], size=32))
             for tone in ("warning", "success", "error")
         }
-        surface_options = {"border": 10, "sticky": "nsew", "width": 22, "height": 22}
+        surface_options = {"border": radius + 1, "padding": 0, "sticky": "nsew", "width": 18, "height": 18}
+        quiet = pill(colors["surface"], colors["border"], size=28)
+        arrow = icon_image(self.root, "chevron", colors["muted"], round(16 * self.scale))
+        self.navigation_images.append(arrow)
+        field_states = ("image", compact, ("disabled", compact_disabled), ("focus", compact_focus), surface_options)
         return {
+            "CleanEntry.field": {"element create": field_states},
+            "TEntry": {"layout": [("CleanEntry.field", {"sticky": "nsew", "children": [
+                ("Entry.padding", {"sticky": "nsew", "children": [("Entry.textarea", {"sticky": "nsew"})]}),
+            ]})]},
+            "CleanCombo.field": {"element create": field_states},
+            "CleanCombo.downarrow": {"element create": ("image", arrow, {"width": arrow.width() + 8})},
+            "TCombobox": {"layout": [("CleanCombo.field", {"sticky": "nsew", "children": [
+                ("CleanCombo.downarrow", {"side": "right", "sticky": ""}),
+                ("Combobox.padding", {"sticky": "nsew", "children": [
+                    ("Combobox.textarea", {"sticky": "nsew"}),
+                ]}),
+            ]})]},
+            "Quiet.surface": {"element create": (
+                "image", quiet, ("focus", focus), ("pressed", selected), ("active", hover), surface_options,
+            )},
+            "Quiet.TButton": {"layout": [("Quiet.surface", {"sticky": "nsew", "children": [
+                ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]}),
+            ]})]},
+            "Quiet.TMenubutton": {"layout": [("Quiet.surface", {"sticky": "nsew", "children": [
+                ("Menubutton.indicator", {"side": "right", "sticky": ""}),
+                ("Menubutton.padding", {"sticky": "we", "children": [("Menubutton.label", {"side": "left"})]}),
+            ]})]},
             "Navigation.surface": {"element create": (
                 "image", card, ("selected", "focus", tab_focus), ("focus", focus),
                 ("selected", active_tab), ("active", hover), surface_options,
@@ -245,8 +285,17 @@ class DesktopTheme:
                 "configure": {"background": accent, "bordercolor": surface, "troughcolor": border,
                               "lightcolor": accent, "darkcolor": accent, "thickness": 8},
             },
-            "TScrollbar": {"configure": {"background": surface, "arrowcolor": muted, "width": 13},
-                           "map": {"background": [("active", hover)]}},
+            "TScrollbar": {"configure": {"background": border, "arrowcolor": muted, "width": 11,
+                                          "gripcount": 0, "relief": "flat", "borderwidth": 0,
+                                          "troughcolor": colors["field"], "lightcolor": border, "darkcolor": border},
+                           "map": {"background": [("active", muted)]}},
+            **{f"{axis}.TScrollbar": {"layout": [(f"{axis}.Scrollbar.trough", {
+                "sticky": edge, "children": [(f"{axis}.Scrollbar.thumb", {"sticky": "nsew"})],
+            })]} for axis, edge in (("Vertical", "ns"), ("Horizontal", "ew"))},
+            "Quiet.TButton": {"configure": {"padding": (10, 5)}},
+            "TMenubutton": {"configure": {"background": surface, "foreground": text,
+                                          "arrowcolor": muted, "relief": "flat", "padding": (9, 5)},
+                            "map": {"background": [("active", hover)], "foreground": [("disabled", muted)]}},
             "Treeview": {"configure": {"background": colors["field"], "fieldbackground": colors["field"],
                                        "rowheight": 27},
                          "map": {"background": [("selected", selected)], "foreground": [("selected", text)]}},
@@ -283,7 +332,7 @@ class DesktopTheme:
             },
             "History.TNotebook.Tab": {"configure": {"padding": (7, 5)}},
             "Settings.TNotebook.Tab": {"configure": {"padding": (13, 9), "font": (family, 10, "bold")}},
-            "Sash": {"configure": {"sashthickness": 8, "background": border}},
+            "Sash": {"configure": {"sashthickness": 8, "background": canvas, "gripcount": 0}},
             "TNotebook": {"configure": {"tabmargins": (0, 2, 0, 0)}},
             "TNotebook.Tab": {
                 "configure": {"padding": (16, 8)},
@@ -302,6 +351,10 @@ class DesktopTheme:
         palette = PALETTES[theme]
         background, field, foreground = palette["canvas"], palette["surface"], palette["text"]
         self.root.configure(background=background)
+        self.update_caption()
+        for option, color in {"background": field, "foreground": foreground, "activeBackground": palette["selected"],
+                              "activeForeground": foreground}.items():
+            self.root.option_add(f"*Menu.{option}", color)
         colors = {
             "background": field, "foreground": foreground,
             "selectbackground": palette["selected"], "selectforeground": foreground,
@@ -311,10 +364,17 @@ class DesktopTheme:
         self._color_lists(str(self.root), colors)
         return palette
 
+    def update_caption(self, event=None):
+        if event is None or event.widget is self.root:
+            update_windows_caption(self.root, self.style.theme_use() == DARK_THEME)
+
     def _color_lists(self, window, colors):
         tk = self.root.tk
         for child in tk.splitlist(tk.call("winfo", "children", window)):
             if tk.call("winfo", "class", child) == "Listbox":
                 for option, color in colors.items():
                     tk.call(child, "configure", f"-{option}", color)
+            elif tk.call("winfo", "class", child) == "Menu":
+                tk.call(child, "configure", "-background", colors["background"], "-foreground", colors["foreground"],
+                        "-activebackground", colors["selectbackground"], "-activeforeground", colors["foreground"])
             self._color_lists(child, colors)

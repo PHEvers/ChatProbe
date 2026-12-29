@@ -37,7 +37,7 @@ from src.chatprobe.desktop_layout import (
 from src.chatprobe.desktop_prompt import PromptEditor
 from src.chatprobe.desktop_providers import ProviderManager
 from src.chatprobe.desktop_preferences import SETTINGS_FILE, load_preferences, report_paths, save_preferences, save_report, write_text_atomically
-from src.chatprobe.desktop_theme import DesktopTheme
+from src.chatprobe.desktop_theme import DesktopTheme, enable_windows_dpi
 from src.chatprobe.provider_catalog import ProviderCatalog
 from src.chatprobe.providers import PRESETS, Provider, ProviderError, ProviderProfile
 from src.chatprobe.runner import batch
@@ -2086,6 +2086,7 @@ class ChatProbeWindow:
 def main():
     if getattr(sys, "frozen", False):
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "0"
+    enable_windows_dpi()
     root = tk.Tk()
     first_use = not SETTINGS_FILE.exists()
     app = ChatProbeWindow(root)

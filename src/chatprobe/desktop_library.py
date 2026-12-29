@@ -30,29 +30,30 @@ class LibraryView(ttk.Frame):
         self.loaded_prompt = Prompt('', '')
         self.selected = set()
         self.status = tk.StringVar()
-        ttk.Label(self, text="Biblioteca de prompts", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Label(self, text="Biblioteca de prompts", style="Section.TLabel").pack(anchor="w", pady=(0, 10))
         ttk.Label(self, textvariable=self.status).pack(side="bottom", anchor="w", pady=3)
         workspace = ttk.Frame(self)
         workspace.pack(fill="both", expand=True)
         self.inline = InlinePanel(workspace)
         self.summary = SummaryCards(workspace, ("Prompts encontrados", "Coleções", "Selecionados"))
         self.summary.pack(fill="x", pady=(0, 8))
-        bar = ttk.Frame(workspace, style="Panel.TFrame", padding=8)
+        bar = ttk.Frame(workspace, style="Rounded.TFrame", padding=(12, 8))
         bar.pack(fill="x", pady=(0, 5))
         self.group = tk.StringVar(value="Todas as coleções")
         ttk.Label(bar, text="Buscar prompts", style="Panel.TLabel").pack(side="left", padx=(0, 6))
         self.query = ttk.Entry(bar)
         self.query.pack(side="left", fill="x", expand=True, padx=5)
         self.query.bind("<Return>", lambda event: self.refresh())
-        ttk.Button(bar, text="Buscar", command=self.refresh).pack(side="left")
-        ttk.Button(bar, text="Filtros...", command=self.edit_filters).pack(side="left")
-        self.collections_button = ttk.Menubutton(bar, text="Coleções")
+        ttk.Button(bar, text="Buscar", command=self.refresh, style="Quiet.TButton").pack(side="left", padx=(3, 4))
+        ttk.Button(bar, text="Filtros...", command=self.edit_filters, style="Quiet.TButton").pack(side="left", padx=(0, 4))
+        self.collections_button = ttk.Menubutton(bar, text="Coleções", style="Quiet.TMenubutton")
         self.collections_menu = tk.Menu(self.collections_button, tearoff=False, postcommand=self.update_collection_menu)
         self.collections_button.configure(menu=self.collections_menu)
-        self.collections_button.pack(side="left")
+        self.collections_button.pack(side="left", padx=(0, 4))
         if not library:
             self.collections_button.state(["disabled"])
         import_menu = ttk.Menubutton(bar, text="Importar…")
+        import_menu.configure(style="Quiet.TMenubutton")
         menu = tk.Menu(import_menu, tearoff=False)
         menu.add_command(label="Biblioteca, Markdown ou texto…", command=self.import_file)
         menu.add_command(label="Copiar modelo JSON", command=self.copy_example)
@@ -60,7 +61,7 @@ class LibraryView(ttk.Frame):
         import_menu.pack(side="left")
         panes = ttk.Panedwindow(workspace, orient="horizontal")
         panes.pack(fill="both", expand=True, pady=6)
-        collections = ttk.Labelframe(panes, text="Produtos e coleções", padding=8, style="Card.TLabelframe")
+        collections = self.library_panel(panes, "Produtos e coleções")
         self.collection_cards = ttk.Treeview(collections, show="tree", selectmode="browse", height=7)
         self.collection_cards.column("#0", width=155, minwidth=115)
         collection_scroll = ttk.Scrollbar(collections, orient="vertical", command=self.collection_cards.yview)
@@ -68,8 +69,8 @@ class LibraryView(ttk.Frame):
         self.collection_cards.configure(yscrollcommand=collection_scroll.set)
         self.collection_cards.pack(fill="both", expand=True)
         self.collection_cards.bind("<<TreeviewSelect>>", self.select_collection)
-        list_panel = ttk.Labelframe(panes, text="Prompts salvos", padding=8, style="Card.TLabelframe")
-        edit = ttk.Labelframe(panes, text="Detalhes do prompt", padding=10, style="Card.TLabelframe")
+        list_panel = self.library_panel(panes, "Prompts salvos")
+        edit = self.library_panel(panes, "Detalhes do prompt")
         panes.add(collections, weight=1)
         panes.add(list_panel, weight=2)
         panes.add(edit, weight=3)
@@ -78,11 +79,11 @@ class LibraryView(ttk.Frame):
         scroll = ttk.Scrollbar(list_panel, orient="vertical", command=self.tree.yview)
         scroll.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
-        buttons = ttk.Frame(list_panel)
+        buttons = ttk.Frame(list_panel, style="Panel.TFrame")
         buttons.pack(fill="x", pady=(0, 5))
-        ttk.Button(buttons, text="Novo", command=self.new_draft).pack(side="left")
-        ttk.Button(buttons, text="Importar JSON", command=lambda: self.import_file(json_only=True)).pack(side="left", padx=4)
-        more_list = ttk.Menubutton(buttons, text="Ações")
+        ttk.Button(buttons, text="Novo", command=self.new_draft, style="Quiet.TButton").pack(side="left")
+        ttk.Button(buttons, text="Importar JSON", command=lambda: self.import_file(json_only=True), style="Quiet.TButton").pack(side="left", padx=4)
+        more_list = ttk.Menubutton(buttons, text="Ações", style="Quiet.TMenubutton")
         list_actions = tk.Menu(more_list, tearoff=False)
         for label, action in (("Exportar", self.export), ("Excluir", self.delete), ("Adicionar à fila", self.send),
                               ("Abrir no Teste", self.run)):
@@ -91,14 +92,14 @@ class LibraryView(ttk.Frame):
         more_list.pack(side="left")
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.load)
-        self.editor = PromptEditor(edit, title=False, expand_panel=self.inline)
-        actions = ttk.Frame(edit)
-        actions.pack(side="bottom", fill="x")
+        self.editor = PromptEditor(edit, title=False, expand_panel=self.inline, panel=True)
+        actions = ttk.Frame(edit, style="Panel.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(6, 0))
         self.fields = {}
         for label, name in (("Produto", "product"), ("Título", "title"), ("Tags", "tags")):
-            row = ttk.Frame(edit)
+            row = ttk.Frame(edit, style="Panel.TFrame")
             row.pack(fill="x", pady=(0, 5))
-            ttk.Label(row, text=label, width=8).pack(side="left")
+            ttk.Label(row, text=label, width=8, style="PanelMuted.TLabel").pack(side="left", padx=(0, 4))
             if name == "product":
                 field = ttk.Combobox(row, state="readonly", values=("", *PRODUCT_OPTIONS), width=12)
                 field.bind("<<ComboboxSelected>>", self.filter_product)
@@ -111,7 +112,7 @@ class LibraryView(ttk.Frame):
         ttk.Label(edit, text="Prompt", style="PanelHeading.TLabel").pack(anchor="w")
         self.save_button = ttk.Button(actions, text="Salvar prompt", command=self.save, style="Primary.TButton")
         self.save_button.pack(side="left", padx=(0, 5))
-        more = ttk.Menubutton(actions, text="Mais ações")
+        more = ttk.Menubutton(actions, text="Mais ações", style="Quiet.TMenubutton")
         menu = tk.Menu(more, tearoff=False)
         for label, callback in (("Duplicar", lambda: self.save(copy=True)), ("Versões", self.versions),
                                 ("Mover ou copiar", self.transfer), ("Ver no histórico", self.show_history)):
@@ -122,6 +123,12 @@ class LibraryView(ttk.Frame):
         if library:
             self.report(library.migrate_products)
         self.refresh()
+
+    @staticmethod
+    def library_panel(parent, title):
+        panel = ttk.Frame(parent, padding=11, style="Rounded.TFrame")
+        ttk.Label(panel, text=title, style="PanelHeading.TLabel").pack(anchor="w", pady=(0, 7))
+        return panel
 
     def report(self, operation):
         try:

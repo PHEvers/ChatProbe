@@ -1,6 +1,8 @@
 """Transcrição selecionável em balões, com visualização ampliada."""
 
 import tkinter as tk
+
+from src.chatprobe.desktop_graphics import rounded_image
 from tkinter import font, ttk
 from unicodedata import combining, normalize
 
@@ -213,6 +215,8 @@ class ConversationView(ttk.Frame):
             return
         yview = canvas.yview()
         canvas.delete("all")
+        previous_images = getattr(self, "bubble_images", {})
+        self.bubble_images = {}
         y = 14
         self.bubble_offsets = []
         matches = set(self.matches)
@@ -243,12 +247,11 @@ class ConversationView(ttk.Frame):
             bottom = canvas.bbox(text_id)[3] + 10
             fill = self.palette.get(f"{role}_message", self.palette["surface"])
             radius = min(16, limit // 3, (bottom - top) // 3)
-            shape = canvas.create_polygon(left + radius, top, right - radius, top, right, top,
-                right, top + radius, right, bottom - radius, right, bottom, right - radius, bottom,
-                left + radius, bottom, left, bottom, left, bottom - radius, left, top + radius, left, top,
-                smooth=True, fill=fill,
-                outline=self.palette["active"] if number == active else self.palette["accent"] if number in matches else "",
-                width=2 if number == active else 1)
+            outline = self.palette["active"] if number == active else self.palette["accent"] if number in matches else None
+            key = (limit, bottom - top, radius, fill, outline, 2 if number == active else 1)
+            if key not in self.bubble_images:
+                self.bubble_images[key] = previous_images.get(key) or rounded_image(canvas, *key)
+            shape = canvas.create_image(left, top, image=self.bubble_images[key], anchor="nw")
             canvas.tag_lower(shape, text_id)
             y = bottom + 13
         canvas.configure(scrollregion=(0, 0, width, max(y + 2, 74)))

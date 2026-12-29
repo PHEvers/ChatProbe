@@ -1,5 +1,10 @@
 # Changelog
 
+## 29.12.2026-9.2.21
+
+- Atualiza os temas claro e escuro, suaviza cantos, ícones e balões da conversa e renderiza a janela com o DPI do Windows.
+- Simplifica o cabeçalho e melhora a hierarquia visual da Biblioteca de prompts.
+
 ## 18.12.2026-9.2.20
 
 - Cotas internas passam a gerar avisos e contagens sem interromper a fila. É possível desativar os avisos ou zerar a contagem interna preservando o histórico.
