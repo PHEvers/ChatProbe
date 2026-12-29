@@ -13,7 +13,7 @@ import tkinter as tk
 from dataclasses import asdict, replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from src.chatprobe import groq_api, ollama_api
@@ -83,6 +83,9 @@ class ChatProbeWindow:
             JSON_MODE, AI_MODE, OLLAMA_MODE,
         )
         self.preferences = load_preferences()
+        self.quota_alerts = Event()
+        if self.preferences.quota_alerts:
+            self.quota_alerts.set()
         try:
             self.execution_options = ExecutionOptions(**(self.preferences.execution or {}))
         except (TypeError, ValueError):
@@ -140,10 +143,12 @@ class ChatProbeWindow:
         content.pack(fill="both", expand=True)
         self.status = tk.StringVar(value="Escolha um produto e escreva a primeira mensagem do teste.")
         self.warning = tk.StringVar()
+        self.quota_status = tk.StringVar()
+        self.quota_counts = {'local': 0, 'provider': 0}
         self.run_status = tk.StringVar()
         self.metrics = tk.StringVar()
         self.profile_summary = tk.StringVar()
-        self.indicators = ExecutionPanel(content, self.status, self.run_status, self.warning, self.metrics)
+        self.indicators = ExecutionPanel(content, self.status, self.run_status, self.warning, self.metrics, self.quota_status)
         self.indicators.pack(side="bottom", fill="x", pady=(8, 0))
         self.toast = ttk.Label(content, style="Toast.TLabel", padding=(12, 8), wraplength=360)
         self.toast_timer = None
@@ -482,6 +487,7 @@ class ChatProbeWindow:
         menu.add_command(label="Configurar perfil da fila…", command=lambda: self.edit_execution(queue=True))
         menu.add_command(label="Monitor de consumo…", command=self.open_consumption_chart)
         menu.add_command(label="Recuperar ou cancelar fila…", command=self.manage_saved_queues)
+        menu.add_command(label="Zerar contagem de cotas internas", command=self.reset_local_quota)
         queue_options.configure(menu=menu)
         queue_options.pack(side="left", padx=6)
 
@@ -632,7 +638,7 @@ class ChatProbeWindow:
                       style="Subtitle.TLabel", wraplength=520).pack(anchor="w", pady=(0, 8))
             self.keys_tab = KeysTab(keys_tab, self.credentials, self.refresh_test_keys)
 
-        rules = ttk.Labelframe(consumption, text="Limite de tokens por minuto", padding=12, style="Card.TLabelframe")
+        rules = ttk.Labelframe(consumption, text="Meta de tokens por minuto", padding=12, style="Card.TLabelframe")
         rules.pack(fill="x", pady=(0, 10))
         self.hourly_index = tk.DoubleVar(value=2)
         self.hourly_summary = tk.StringVar()
@@ -649,17 +655,23 @@ class ChatProbeWindow:
             ttk.Label(labels, text=name, style="PanelMuted.TLabel").grid(row=0, column=column)
         choices = ttk.Frame(rules, style="Panel.TFrame")
         choices.pack(fill="x", pady=(10, 0))
-        ttk.Button(choices, text="Aplicar limite", style="Primary.TButton",
+        ttk.Button(choices, text="Aplicar meta", style="Primary.TButton",
                    command=self.apply_hourly_preset).pack(side="left")
         ttk.Button(choices, text="Ajustes detalhados…", command=self.edit_execution).pack(side="left", padx=8)
         ttk.Button(choices, text="Monitor de consumo", command=self.open_consumption_chart).pack(side="left")
         self.update_hourly_summary()
         ruler.configure(command=self.preview_hourly_preset)
         ttk.Label(
-            rules, text="Limite local compartilhado pelos testes com IA nos últimos 60 segundos. "
-                        "As cotas por provedor continuam valendo. Alterações valem para lotes que ainda vão iniciar.",
+            rules, text="O limite local serve para avisar sobre consumo. Os avisos não interrompem a fila. "
+                        "Use a quantidade de interações e os testes simultâneos para ajustar o volume.",
             style="PanelMuted.TLabel", wraplength=580,
         ).pack(anchor="w", pady=(8, 0))
+        quota_tools = ttk.Frame(rules)
+        quota_tools.pack(fill="x", pady=(8, 0))
+        self.quota_alerts_checked = tk.BooleanVar(value=self.quota_alerts.is_set())
+        ttk.Checkbutton(quota_tools, text="Avisar ao exceder cotas internas", variable=self.quota_alerts_checked,
+                        command=self.update_quota_alerts).pack(side="left")
+        ttk.Button(quota_tools, text="Zerar contagem interna", command=self.reset_local_quota).pack(side="left", padx=8)
         conversation = ttk.Labelframe(conversation_page, text="Comportamento das conversas", padding=12,
                                     style="Card.TLabelframe")
         conversation.pack(fill="x")
@@ -1292,6 +1304,27 @@ class ChatProbeWindow:
         if queue:
             self.change_queue_profile()
 
+    def update_quota_alerts(self):
+        enabled = self.quota_alerts_checked.get()
+        if not self.update_preferences(replace(self.preferences, quota_alerts=enabled)):
+            self.quota_alerts_checked.set(self.quota_alerts.is_set())
+            return
+        if enabled:
+            self.quota_alerts.set()
+        else:
+            self.quota_alerts.clear()
+
+    def reset_local_quota(self):
+        if not self.queue_store:
+            self.notify("Banco local indisponível para zerar a contagem.")
+            return
+        try:
+            ConsumptionLedger(self.queue_store.store).reset_local_usage()
+        except (OSError, sqlite3.Error):
+            self.notify("Não foi possível zerar agora. Tente novamente.")
+            return
+        self.notify("Contagem interna reiniciada. Histórico e cotas do provedor preservados.")
+
     def open_consumption_chart(self):
         window = tk.Toplevel(self.root)
         window.title("Consumo de IA")
@@ -1494,6 +1527,11 @@ class ChatProbeWindow:
         self.result_metrics.configure(text="")
         self.conversation.show()
         self.warning.set("")
+        self.quota_status.set('')
+        self.quota_counts = {'local': 0, 'provider': 0}
+        for result in self.results.values():
+            for kind in self.quota_counts:
+                self.quota_counts[kind] += result.get('quota_counts', {}).get(kind, 0)
         self.indicators.set_state("Em execução", "active")
         self.indicators.set_progress(len(self.results), self.total)
         if self.results:
@@ -1519,7 +1557,8 @@ class ChatProbeWindow:
                     "queue_id": queue_id, "queue_owner": self.queue_owner,
                     "execution": policy,
                     "related_profiles": tuple(self.catalog.profiles.values()) if self.catalog else (),
-                    "control": self.run_control, "database_path": DEFAULT_DATABASE, "history_items": history_items, **options},
+                    "control": self.run_control, "database_path": DEFAULT_DATABASE, "history_items": history_items,
+                    "quota_alerts": self.quota_alerts.is_set, **options},
         ).start()
         self.root.after(100, self.poll)
 
@@ -1699,6 +1738,10 @@ class ChatProbeWindow:
                     self.active_batch_id = value
                 elif kind == "quota_scope":
                     self.quota_scope, self.quota_metadata = value
+                elif kind == "quota_notice":
+                    source, number, model, detail = value
+                    self.quota_counts[source] += 1
+                    self.quota_status.set(f"{self.quota_summary()} Último aviso: teste {number}, {model}. {detail}")
                 elif kind == "limit":
                     if value not in self.warning.get():
                         previous = self.warning.get()
@@ -1825,7 +1868,7 @@ class ChatProbeWindow:
             self.history_workspace.refresh()
         self.last_metrics = 0
         self.refresh_metrics()
-        completed = sum(result["termination_reason"] == "completed" for result in self.results.values())
+        completed = sum(result["status"] == "completed" for result in self.results.values())
         pending = self.total - len(self.results) - self.previously_ended
         if self.run_control.stopped.is_set() or any(
             result["status"] in {"stopped", "interrupted"} for result in self.results.values()
@@ -1842,6 +1885,8 @@ class ChatProbeWindow:
         if completed != self.total and self.run_control.stopped.is_set():
             title = "Lote parado"
         summary = f"{completed}/{self.total} teste(s) concluído(s)."
+        if any(self.quota_counts.values()):
+            summary += ' ' + self.quota_summary()
         if completed != self.total:
             limited = sum(result["status"] == "rate_limited" for result in self.results.values())
             errors = sum(result["status"] == "error" for result in self.results.values())
@@ -1865,6 +1910,10 @@ class ChatProbeWindow:
             self.open_folder_button.state(["!disabled"])
             self.status.set(f"{title}. {summary}\nArquivo salvo em {path}")
             self.notify(f"{title}. {summary}")
+
+    def quota_summary(self):
+        return (f"Cotas internas excedidas em {self.quota_counts['local']} chamada(s). "
+                f"Respostas de limite do provedor: {self.quota_counts['provider']}.")
 
     def build_result_panel(self, results):
         self.result_numbers = []

@@ -222,7 +222,15 @@ class ConsumptionLedger:
                                  WHERE scope IN (?,?) AND until>?""",
                               (scope[0], scope[1], self.clock())).fetchall()
 
-    def reserve(self, scopes, estimate, test_id=None, *, interaction=None, model=None, interval=0, on_wait=None):
+    def reset_local_usage(self):
+        with self.store.transaction() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("""INSERT INTO api_local_quota_reset VALUES (1,?)
+                                  ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at""",
+                               (self.clock(),))
+
+    def reserve(self, scopes, estimate, test_id=None, *, interaction=None, model=None, interval=0, on_wait=None,
+                advisory=False, on_excess=None):
         """Returns (reservation, delay). Transactions cover all applicable scopes."""
         with self.store.transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -241,10 +249,18 @@ class ConsumptionLedger:
                 if previous is not None:
                     defer(previous + interval - now,
                           f"Intervalo mínimo entre chamadas ({wait_duration(interval)}).")
+            cutoff = float("-inf")
+            if advisory and on_excess is not None:
+                reset = connection.execute("SELECT reset_at FROM api_local_quota_reset WHERE id=1").fetchone()
+                if reset:
+                    cutoff = reset[0]
+
             for scope, quota in scopes:
+                if advisory and on_excess is None:
+                    break
                 remote = connection.execute(
                     "SELECT remaining,until,metric,cap FROM api_provider_quotas WHERE scope=? AND until>?",
-                    (scope, now)).fetchall()
+                    (scope, now)).fetchall() if not advisory else ()
                 for remaining, until, metric, cap in remote:
                     requested = estimate if metric == "tokens" else 1
                     if requested > cap:
@@ -257,18 +273,20 @@ class ConsumptionLedger:
                         unit = "tokens" if metric == "tokens" else "requisições"
                         defer(until - now, f"O provedor informou saldo de {remaining} {unit} "
                               f"(limite {cap}). Esta chamada precisa de {requested}.")
-                cooldown = connection.execute("SELECT until FROM api_cooldowns WHERE scope=?", (scope,)).fetchone()
+                cooldown = (connection.execute("SELECT until FROM api_cooldowns WHERE scope=?", (scope,)).fetchone()
+                            if not advisory else None)
                 if cooldown:
                     defer(cooldown[0] - now, "Há uma espera compartilhada registrada para este provedor ou modelo.")
                 rows = connection.execute(
                     """SELECT started, COALESCE(actual, estimated), outcome IS NULL AND interaction IS NOT NULL FROM api_requests
                        JOIN api_scopes ON api_scopes.request_id=api_requests.id
-                       WHERE scope=? AND (started>? OR (outcome IS NULL AND started>?)) ORDER BY started""", (scope, now - 86400, now - 660),
+                       WHERE scope=? AND started>? AND (started>? OR (outcome IS NULL AND started>?)) ORDER BY started""",
+                    (scope, cutoff, now - 86400, now - 660),
                 ).fetchall() if quota != Quota() else ()
                 for limit, period, requested, tokens in quota.windows(estimate):
                     if not limit:
                         continue
-                    if requested > limit:
+                    if requested > limit and not advisory:
                         unit = "tokens" if tokens else "requisições"
                         raise LocalQuotaError(f"A chamada exige {requested} {unit}, acima do limite preventivo de "
                                               f"{limit} em {period} s. Revise o limite ou reduza o contexto.")
@@ -277,6 +295,12 @@ class ConsumptionLedger:
                                     for stamp, amount, inflight in rows if stamp > now - period or inflight)
                     consumed = sum(amount for _, amount in recent)
                     excess = consumed + requested - limit
+                    if advisory:
+                        if excess > 0:
+                            unit = "tokens" if tokens else "requisições"
+                            on_excess(f"{consumed} já contabilizados + {requested} nesta chamada "
+                                      f"para uma meta de {limit} {unit} por {wait_duration(period)}.")
+                        continue
                     if excess > 0:
                         for stamp, amount in recent:
                             excess -= amount
@@ -380,7 +404,7 @@ def header_seconds(value, now):
 
 def generate_with_controls(generate, objective, history, options, *, ledger, scopes, test_id,
                            policy, checkpoint, wait_for, records, model=None, clock=monotonic,
-                           jitter=uniform):
+                           jitter=uniform, quota_alerts=None, quota_notice=None):
     started = clock()
     cooldown_scope = scopes[0][0] if scopes else ""
     max_retries = max(policy.retries, 1) if policy.recover_rate_limits else policy.retries
@@ -392,16 +416,20 @@ def generate_with_controls(generate, objective, history, options, *, ledger, sco
         estimate = estimate_tokens(objective, history, options)
         while ledger is not None:
             details = []
+            local_excess = []
+            advisory = quota_alerts is not None
 
             def record_wait(reason, available_at):
                 details.extend((reason, f"Liberação estimada em {available_at}."))
 
             reservation, delay = ledger.reserve(scopes, estimate, test_id, interaction=len(history)+1, model=model,
-                                                interval=policy.request_seconds, on_wait=record_wait)
+                                                interval=policy.request_seconds, on_wait=record_wait,
+                                                advisory=advisory,
+                                                on_excess=local_excess.append if advisory and quota_alerts() else None)
             if not delay:
                 break
             elapsed = clock() - started
-            if elapsed + delay > policy.max_wait:
+            if not advisory and elapsed + delay > policy.max_wait:
                 description = " ".join(details)
                 raise LocalQuotaError(
                     f"{description} Faltavam {wait_duration(delay)} para liberar a próxima chamada. "
@@ -412,6 +440,11 @@ def generate_with_controls(generate, objective, history, options, *, ledger, sco
             checkpoint()
         attempts_recorded += 1
         record = {"interaction": len(history) + 1, "attempt": attempts_recorded, "estimated_tokens": estimate}
+        if ledger is not None and local_excess:
+            notices = list(dict.fromkeys(local_excess))
+            record['local_quota_notices'] = notices
+            if quota_notice is not None:
+                quota_notice('local', ' '.join(notices))
         records.append(record)
         request_started = clock()
         observed = []
@@ -438,6 +471,9 @@ def generate_with_controls(generate, objective, history, options, *, ledger, sco
                 ledger.finish(reservation, {}, error.code, retry_after=error.retry_after,
                               cooldown=(cooldown_scope, delay) if error.code == "rate_limit" else None,
                               processing_seconds=record["processing_seconds"], http_status=error.http_status)
+            if error.code == "rate_limit" and quota_notice is not None:
+                source = f"O provedor respondeu HTTP {error.http_status}." if error.http_status else "O provedor informou um limite."
+                quota_notice('provider', source)
             if error.code == "rate_limit" and ledger is not None and test_id and isinstance(ledger, ConsumptionLedger):
                 ledger.capture(test_id, None, "rate_limit", scopes)
             if error.code == "credential_failover":

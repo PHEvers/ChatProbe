@@ -168,11 +168,13 @@ def attempt_failure(error):
 def run_test(number, url, scenario, objective, key, paused, events, *, product=smoke.DEFAULT_PRODUCT,
              customer_name=None, opening_variations=None, ollama_model=None, headless=False,
              max_customer_messages=DEFAULT_MAX_CUSTOMER_MESSAGES, control=None, store=None, batch_id=None, ai_provider=None,
-             execution=None, ledger=None, related_profiles=(), history_context=None, cnpj=smoke.DEFAULT_CNPJ):
+             execution=None, ledger=None, related_profiles=(), history_context=None, cnpj=smoke.DEFAULT_CNPJ,
+             quota_alerts=None):
     policy = execution or ExecutionOptions()
     timing = ExecutionTiming()
     waits = {}
     api_calls = []
+    quota_counts = {'local': 0, 'provider': 0}
     attempts = []
     metadata = ai_provider.profile.metadata() if ai_provider else legacy_metadata(key, ollama_model)
     scopes = quota_scopes(ai_provider.profile if ai_provider else None, metadata,
@@ -278,6 +280,11 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
                 persist(store.event, test_id, "script_interrupted")
         events.put(("progress", (number, message)))
 
+    def quota_notice(kind, message):
+        quota_counts[kind] += 1
+        model = metadata.get("model") if metadata else None
+        events.put(("quota_notice", (kind, number, model or provider, message)))
+
     def next_message(history):
         nonlocal detail, name_sent, status, reason
         checkpoint()
@@ -307,7 +314,8 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
                 generate, persona.instructions if persona else objective, history,
                 {"product": product, **options}, ledger=ledger,
                 scopes=scopes, test_id=test_id, policy=policy, checkpoint=checkpoint, wait_for=wait_for,
-                records=api_calls, model=metadata["model"],
+                records=api_calls, model=metadata["model"], quota_alerts=quota_alerts,
+                quota_notice=quota_notice if quota_alerts is not None else None,
             )
             for metric, count in decision.usage.items():
                 usage[metric] = usage.get(metric, 0) + count
@@ -396,6 +404,7 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
                     timing=attempt_phases, known_tokens=token_usage.get("total_tokens"), token_usage=token_usage,
                     estimated_tokens=sum(call["estimated_tokens"] for call in calls) if calls else None,
                     api_limits=sum(call.get("outcome") == "rate_limit" for call in calls),
+                    local_quota_excesses=sum(bool(call.get('local_quota_notices')) for call in calls),
                     http_429=sum(call.get("http_status") == 429 for call in calls),
                     requests_ok=sum(call.get("outcome") == "ok" for call in calls),
                     requests_failed=sum(call.get("outcome") not in (None, "ok") for call in calls),
@@ -430,9 +439,10 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
     except ProviderError as error:
         detail = str(error)
         if error.code == "rate_limit":
-            paused.set()
             status, reason = "rate_limited", "api_limit"
-            events.put(("limit", detail))
+            if quota_alerts is None:
+                paused.set()
+                events.put(("limit", detail))
         elif error.code == "credentials":
             paused.set()
             status, reason = "error", "credentials_unavailable"
@@ -444,9 +454,12 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
     except (Exception, SystemExit) as error:
         failure = provider_failure(error)
         if failure and failure.code == "rate_limit":
-            paused.set()
             status, reason, detail = "rate_limited", "api_limit", str(failure)
-            events.put(("limit", detail))
+            if quota_alerts is None:
+                paused.set()
+                events.put(("limit", detail))
+            else:
+                quota_notice('provider', detail)
         else:
             status, reason, detail = "error", "technical_error", str(error)
 
@@ -454,6 +467,8 @@ def run_test(number, url, scenario, objective, key, paused, events, *, product=s
               "detail": public_detail(detail, key, ai_provider.key if ai_provider else None), **timing.fields(),
               **history, "mode": mode, "interactions": len(turns),
               "requests": len(api_calls) if generate else 0}
+    if any(quota_counts.values()):
+        result['quota_counts'] = quota_counts
     if attempts:
         result["attempts"] = attempts
     if batch_id:
@@ -483,7 +498,8 @@ def run_batch(url, total, parallel, events, *, scenario=None, objective="", key=
               product=smoke.DEFAULT_PRODUCT, customer_name=None, ollama_model=None,
               max_customer_messages=DEFAULT_MAX_CUSTOMER_MESSAGES, test_inputs=None, headless=False,
               control=None, database_path=None, ai_provider=None, execution=None, cnpj=smoke.DEFAULT_CNPJ,
-              queue_id=None, queue_owner=None, positions=None, related_profiles=(), history_items=None, credential_pool=None):
+              queue_id=None, queue_owner=None, positions=None, related_profiles=(), history_items=None, credential_pool=None,
+              quota_alerts=None):
     paused = Event()
     policy = execution or ExecutionOptions()
     queues = None
@@ -508,7 +524,7 @@ def run_batch(url, total, parallel, events, *, scenario=None, objective="", key=
         metadata = profile.metadata() if profile else legacy_metadata(key, ollama_model)
         scopes = quota_scopes(profile, metadata, batch_id, policy, related_profiles)
         quota_required = any(quota.enabled for _, quota in scopes)
-        if (quota_required or queue_id) and store is None:
+        if (queue_id or (quota_required and quota_alerts is None)) and store is None:
             raise ValueError("O SQLite é necessário para aplicar cotas ou executar esta fila.")
         ledger = ConsumptionLedger(store) if guided and store else None
         if credential_pool is not None:
@@ -555,7 +571,8 @@ def run_batch(url, total, parallel, events, *, scenario=None, objective="", key=
                                          opening_variations=opening_variations, ollama_model=ollama_model,
                                          headless=headless, max_customer_messages=max_customer_messages,
                                          control=control, store=store, batch_id=batch_id, ai_provider=ai_provider,
-                                         execution=execution, ledger=ledger, related_profiles=related_profiles, history_context=context)
+                                         execution=execution, ledger=ledger, related_profiles=related_profiles, history_context=context,
+                                         quota_alerts=quota_alerts)
                     running[future] = position
                     if execution is not None:
                         events.put(("active", position))

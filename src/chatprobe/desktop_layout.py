@@ -390,7 +390,7 @@ class ScrollPanel(ttk.Frame):
 
 
 class ExecutionPanel(ttk.Frame):
-    def __init__(self, parent, status, run_status, warning, metrics):
+    def __init__(self, parent, status, run_status, warning, metrics, quota_status=None):
         super().__init__(parent, style="Panel.TFrame", padding=(12, 9))
         self.state = tk.StringVar(value="Pronto")
         self.tone = "neutral"
@@ -405,7 +405,10 @@ class ExecutionPanel(ttk.Frame):
         self.detail = ttk.Label(self, textvariable=status, style="Panel.TLabel", wraplength=620)
         self.detail.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(4, 0))
         self.labels = [self.detail]
-        for variable, style in ((run_status, "PanelMuted.TLabel"), (warning, "PanelWarning.TLabel")):
+        statuses = [(run_status, "PanelMuted.TLabel"), (warning, "PanelWarning.TLabel")]
+        if quota_status is not None:
+            statuses.append((quota_status, "PanelWarning.TLabel"))
+        for variable, style in statuses:
             label = ttk.Label(self, textvariable=variable, style=style)
             label.grid(row=len(self.labels) + 1, column=0, columnspan=5, sticky="ew")
             variable.trace_add("write", lambda *args, label=label, variable=variable:
@@ -413,7 +416,7 @@ class ExecutionPanel(ttk.Frame):
             self.show_if_text(label, variable)
             self.labels.append(label)
         self.metrics = ttk.Label(self, textvariable=metrics, style="PanelMuted.TLabel", justify="left")
-        self.metrics.grid(row=4, column=0, columnspan=5, sticky="ew", pady=(5, 0))
+        self.metrics.grid(row=len(statuses)+2, column=0, columnspan=5, sticky="ew", pady=(5, 0))
         self.metrics.grid_remove()
         self.labels.append(self.metrics)
         self.details = ttk.Button(self, text="Detalhes", command=self.toggle_details)

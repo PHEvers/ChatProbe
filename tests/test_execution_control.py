@@ -139,6 +139,57 @@ class LedgerTests(unittest.TestCase):
                          (None, 30))
         self.assertIn("espera compartilhada", explanations[-1])
 
+    def test_advisory_quota_warns_without_wait_and_reset_preserves_usage(self):
+        scope = [("model:test", Quota(rpd=1))]
+        notices = []
+        first, _ = self.ledger.reserve(scope, 5)
+        self.ledger.finish(first, {"total_tokens": 5}, "ok")
+        second, delay = self.ledger.reserve(scope, 6, advisory=True, on_excess=notices.append)
+        self.assertTrue(second)
+        self.assertEqual(delay, 0)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("meta de 1", notices[0])
+
+        self.clock.advance(1)
+        self.ledger.reset_local_usage()
+        reopened = ConsumptionLedger(RunStore(self.path), self.clock)
+        self.clock.advance(1)
+        after, _ = reopened.reserve(scope, 7, advisory=True, on_excess=notices.append)
+        self.assertTrue(after)
+        self.assertEqual(len(notices), 1)
+        silent, delay = reopened.reserve(scope, 8, advisory=True)
+        self.assertTrue(silent)
+        self.assertEqual(delay, 0)
+        with self.ledger.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM api_requests").fetchone()[0], 4)
+
+    def test_rate_limited_provider_does_not_block_other_tests_in_advisory_mode(self):
+        events = Queue()
+        outcomes = iter([ProviderError("rate_limit", daily=True, http_status=429), Action("send", "Olá")])
+
+        def generate(*args, **kwargs):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        def browser(args, *, next_message, **kwargs):
+            next_message([])
+
+        with patch.object(batch, "legacy_provider", return_value=generate), patch.object(smoke, "main", side_effect=browser):
+            batch.run_batch(
+                "https://example.test", 2, 1, events, key="synthetic",
+                test_inputs=[(None, "Um"), (None, "Dois")], database_path=self.path,
+                execution=ExecutionOptions(queue_quota="0 1 0 0"),
+                quota_alerts=lambda: True,
+            )
+        emitted = list(events.queue)
+        results = [data for kind, data in emitted if kind == "result"]
+        self.assertEqual([result["status"] for result in results], ["rate_limited", "completed"])
+        self.assertEqual(results[0]["quota_counts"], {"local": 0, "provider": 1})
+        self.assertEqual(results[1]["quota_counts"], {"local": 1, "provider": 0})
+        self.assertNotIn("limit", [kind for kind, _ in emitted])
+
     def test_retries_and_retry_after_are_persisted(self):
         records = []
         waits = []

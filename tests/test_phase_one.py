@@ -119,7 +119,7 @@ class PersistenceTests(unittest.TestCase):
         RunStore(self.path)
         self.assertEqual(self.query("PRAGMA user_version"), [(len(MIGRATIONS),)])
         self.assertEqual(self.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"),
-                         [(name,) for name in ("api_cooldowns", "api_provider_quotas", "api_requests", "api_scopes", "attempt_turns", "batch_history", "credential_usage", "evaluation_baselines", "evaluation_reviews", "evaluation_rubrics", "evaluations", "events",
+                         [(name,) for name in ("api_cooldowns", "api_local_quota_reset", "api_provider_quotas", "api_requests", "api_scopes", "attempt_turns", "batch_history", "credential_usage", "evaluation_baselines", "evaluation_reviews", "evaluation_rubrics", "evaluations", "events",
                                                 "execution_queues", "library_collections", "messages", "prompt_revisions", "prompts", "queue_items", "quota_history", "test_attempts", "tests")])
 
     def test_migrates_version_one_preserving_data(self):

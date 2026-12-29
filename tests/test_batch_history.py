@@ -190,7 +190,7 @@ class BatchHistoryTests(unittest.TestCase):
                        ("legacy", "unknown", 1, "json", utc_now(), "completed"))
             db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?)", ("legacy", 1, "user", 0, "Original", utc_now()))
         with RunStore(path).transaction() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(db.execute("SELECT text FROM messages").fetchone()[0], "Original")
             self.assertEqual(db.execute("SELECT count(*) FROM batch_history").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM test_attempts").fetchone()[0], 0)

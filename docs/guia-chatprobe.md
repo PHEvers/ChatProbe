@@ -1,5 +1,8 @@
 # Guia do ChatProbe
 
+A partir da versão 9.2.20, as cotas internas geram avisos de consumo sem pausar a fila. Em **Configurações → Consumo**, desligue **Avisar ao exceder cotas internas** ou selecione **Zerar contagem interna** para iniciar uma nova janela local. O histórico e o consumo efetivo na API são preservados. Quando o provedor recusa uma chamada e as retentativas se esgotam, o ChatProbe registra a ocorrência e segue com os demais testes.
+
+
 Para consultar lotes, importar históricos e avaliar a estabilidade da execução, veja [Histórico operacional](historico-operacional.md). 9.2
 
 ## Primeiro teste

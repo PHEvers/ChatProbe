@@ -193,6 +193,11 @@ MIGRATIONS = (
         """CREATE INDEX attempts_by_status ON test_attempts(
            json_extract(payload,'$.status'),json_extract(payload,'$.started_at'))""",
     ),
+    (
+        """CREATE TABLE api_local_quota_reset (
+            id INTEGER PRIMARY KEY CHECK (id=1), reset_at REAL NOT NULL
+        )""",
+    ),
 )
 
 

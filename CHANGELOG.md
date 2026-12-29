@@ -1,5 +1,10 @@
 # Changelog
 
+## 18.12.2026-9.2.20
+
+- Cotas internas passam a gerar avisos e contagens sem interromper a fila. É possível desativar os avisos ou zerar a contagem interna preservando o histórico.
+- Limites respondidos pelo provedor são contabilizados à parte e a fila segue com os outros testes se uma chamada não puder ser concluída.
+
 ## 18.12.2026-9.2.19
 
 - Fila informa o motivo da espera, previsão de liberação e orçamento de espera nas interrupções por cota.

@@ -30,6 +30,7 @@ class Preferences:
     execution: dict | None = None
     night_execution: dict | None = None
     queue_profile: str = "Normal"
+    quota_alerts: bool = True
 
 
 def load_preferences():
@@ -57,6 +58,7 @@ def load_preferences():
         chat_url=chat_url,
         execution=values.get("execution") if isinstance(values.get("execution"), dict) else None,
         night_execution=values.get("night_execution") if isinstance(values.get("night_execution"), dict) else None,
+        quota_alerts=values.get('quota_alerts') is not False,
         queue_profile="Noturno" if values.get("queue_profile") == "Noturno" else "Normal",
         results_folder=Path(folder),
         dark_mode=values.get("dark_mode") is True,
