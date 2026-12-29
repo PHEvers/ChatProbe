@@ -6,6 +6,8 @@ __pycache__/
 .uv-cache/
 build/
 dist/
+/Builds/
+/Programa/
 
 # Configurações e sessões privadas
 .env
