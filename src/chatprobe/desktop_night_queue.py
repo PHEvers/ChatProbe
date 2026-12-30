@@ -383,7 +383,10 @@ class NightQueue(ttk.Frame):
         first = len(self.prompts)
         if self.persist(self.prompts + tuple(item["prompt_text"] for item in records),
                         self.titles + tuple(item.get("title") or "" for item in records),
-                        self.origins + tuple(item["id"] for item in records)):
+                        self.origins + tuple({"source_test_id": item.get("id"), "source_batch_id": item.get("batch_id"),
+                                              "library_product": item.get("product"), "tags": item.get("tags", [])}
+                                             if "queue_status" in item or item.get("tags") else item["id"]
+                                             for item in records)):
             self.load_prompt(first)
             return True
         return False

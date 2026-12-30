@@ -1,147 +1,164 @@
-"""Aba de gerenciamento de chaves do aplicativo Windows."""
+"""Cadastro simplificado e acesso à chave principal da Groq no desktop."""
 
 import tkinter as tk
+import webbrowser
 from queue import Empty, Queue
 from threading import Thread
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from src.chatprobe import groq_api
+from src.chatprobe.provider_catalog import LEGACY_GROQ
+from src.chatprobe.providers import PRESETS, Provider, ProviderError, ProviderProfile
 
 
-PROVIDERS = {"Groq": "groq", "OpenAI": "openai", "Anthropic": "anthropic", "Google Gemini": "gemini"}
+GROQ_PROFILE = ProviderProfile(LEGACY_GROQ, "Groq", *PRESETS["Groq"], model=groq_api.MODEL, timeout=12)
 
 
-class KeysTab:
-    def __init__(self, tab, credentials, on_change):
-        self.tab = tab
+def groq_connection(key):
+    if key.casefold().startswith("bearer ") or any(character.isspace() for character in key):
+        raise ValueError("Cole somente a chave, sem espaços ou o prefixo Bearer.")
+    groq_api.validate_key_format(key)
+    return Provider(GROQ_PROFILE, key)
+
+
+class GroqKeyAccess:
+    def __init__(self, credentials, catalog):
         self.credentials = credentials
-        self.on_change = on_change
+        self.catalog = catalog
+        self.session_key = ""
 
-        ttk.Label(tab, text="Provedor").pack(anchor="w")
-        self.provider = ttk.Combobox(tab, values=tuple(PROVIDERS), state="readonly")
-        self.provider.current(0)
-        self.provider.pack(anchor="w", pady=(4, 12))
-        self.provider.bind("<<ComboboxSelected>>", self.change_provider)
+    def key(self):
+        if self.session_key:
+            return self.session_key
+        if self.credentials:
+            primary = self.credentials.get("groq")
+            if primary:
+                return primary
 
-        saved = ttk.Labelframe(tab, text="Chaves salvas", padding=8)
-        saved.pack(fill="x", pady=(0, 10))
-        self.selected = ttk.Combobox(saved, state="readonly")
-        self.selected.pack(side="left", fill="x", expand=True)
-        self.selected.bind("<<ComboboxSelected>>", lambda event: self.status.set(""))
-        self.test_button = ttk.Button(saved, text="Testar conexão", command=self.test)
-        self.remove_button = ttk.Button(saved, text="Remover", command=self.remove)
-        self.remove_button.pack(side="right", padx=(8, 0))
+        if self.catalog:
+            profiles = self.catalog.profiles
+            identifiers = dict.fromkeys((self.catalog.default, LEGACY_GROQ, *profiles))
+            for identifier in identifiers:
+                profile = profiles.get(identifier)
+                if profile is None or (profile.kind, profile.base_url.rstrip("/")) != PRESETS["Groq"]:
+                    continue
+                try:
+                    pool = self.catalog.credential_pool(profile)
+                    if pool:
+                        return pool.providers[pool.peek()].key
+                except ProviderError as error:
+                    if error.code != "credentials":
+                        raise
+                provider = self.catalog.resolve(profile)
+                if provider.key:
+                    return provider.key
 
-        form = ttk.Labelframe(tab, text="Salvar chave", padding=8)
-        form.pack(fill="x")
-        form.columnconfigure(1, weight=1)
-        ttk.Label(form, text="Nome").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.name = ttk.Entry(form)
-        self.name.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 6))
-        ttk.Label(form, text="Chave de API").grid(row=1, column=0, sticky="w", padx=(0, 8))
-        self.key = ttk.Entry(form, show="*")
-        self.key.grid(row=1, column=1, sticky="ew")
-        self.save_button = ttk.Button(
-            form, text="Salvar chave", command=self.save, style="Primary.TButton",
-        )
-        self.save_button.grid(row=1, column=2, padx=(8, 0))
+        if self.credentials:
+            for name in self.credentials.list_names("groq"):
+                key = self.credentials.get("groq", name)
+                if key:
+                    return key
+        return ""
 
-        self.status = tk.StringVar()
-        ttk.Label(tab, textvariable=self.status, wraplength=480).pack(anchor="w", pady=(8, 0))
-        self.change_provider()
+    def save_verified(self, key):
+        self.session_key = key
+        if not self.credentials:
+            return False
+        try:
+            self.credentials.save("groq", key)
+        except (OSError, ValueError):
+            return False
+        return True
 
-    def change_provider(self, event=None):
-        self.name.delete(0, "end")
-        self.key.delete(0, "end")
-        if self.provider.get() == "Groq":
-            self.test_button.pack(side="right", padx=(8, 0))
-        else:
-            self.test_button.pack_forget()
+
+class GroqKeyForm(ttk.Labelframe):
+    def __init__(self, parent, access):
+        super().__init__(parent, text="Chave da Groq", padding=12, style="Card.TLabelframe")
+        self.access = access
+        self.pending = None
+        self.last_after = None
+        self.bind("<Destroy>", self.cancel_poll, add="+")
+        ttk.Label(self, text="Cole sua chave para usar a Groq nos testes individuais e na fila.",
+                  style="PanelMuted.TLabel", wraplength=500).pack(anchor="w", pady=(0, 8))
+        self.key_entry = ttk.Entry(self, show="•")
+        self.key_entry.pack(fill="x")
+        self.key_entry.bind("<Return>", self.validate_and_save)
+        actions = ttk.Frame(self, style="Panel.TFrame")
+        actions.pack(fill="x", pady=(8, 0))
+        self.save_button = ttk.Button(actions, text="Validar e salvar chave", style="Primary.TButton",
+                                      command=self.validate_and_save)
+        self.save_button.pack(side="left")
+        ttk.Button(actions, text="Criar chave no GroqCloud",
+                   command=lambda: webbrowser.open("https://console.groq.com/keys")).pack(side="left", padx=(8, 0))
+        self.message = tk.StringVar()
+        ttk.Label(self, textvariable=self.message, style="Panel.TLabel", wraplength=500).pack(
+            anchor="w", pady=(8, 0))
         self.refresh()
 
-    def refresh(self, preferred="", status=""):
-        try:
-            names = self.credentials.list_names(PROVIDERS[self.provider.get()])
-        except OSError:
-            names = []
-            status = "Não foi possível consultar as chaves salvas no Windows."
-        self.selected.configure(values=names)
-        selected = next((name for name in names if name.casefold() == preferred.casefold()),
-                        names[0] if names else "")
-        self.selected.set(selected)
-        state = ["!disabled"] if names else ["disabled"]
-        for widget in (self.selected, self.remove_button, self.test_button):
-            widget.state(state)
-        self.status.set(status or ("" if names else "Nenhuma chave salva para este provedor."))
-
-    def test(self):
-        name = self.selected.get()
-        try:
-            key = self.credentials.get("groq", name)
-        except (OSError, UnicodeError):
-            self.status.set("Não foi possível ler a chave selecionada.")
+    def refresh(self):
+        if self.pending is not None:
             return
+        try:
+            if self.access.key():
+                self.message.set("Uma chave da Groq já está disponível para os testes.")
+            else:
+                self.message.set("Nenhuma chave da Groq cadastrada.")
+        except (OSError, UnicodeError, ProviderError, ValueError):
+            self.message.set("Não foi possível ler a chave anterior. Você pode cadastrar uma nova aqui.")
+
+    def validate_and_save(self, event=None):
+        if self.pending is not None:
+            return
+        key = self.key_entry.get().strip()
         if not key:
-            self.refresh(status="A chave selecionada não está mais salva.")
-            return
-
-        controls = (self.provider, self.selected, self.save_button, self.remove_button, self.test_button)
-        for control in controls:
-            control.state(["disabled"])
-        self.status.set("Validando a chave na Groq.")
-        result = Queue()
-
-        def poll_result():
-            try:
-                status = result.get_nowait()
-            except Empty:
-                self.tab.after(100, poll_result)
-                return
-            self.status.set(status)
-            for control in controls:
-                control.state(["!disabled"])
-
-        def check_connection():
-            result.put(groq_api.check_api_key(key))
-
-        Thread(target=check_connection, daemon=True).start()
-        self.tab.after(100, poll_result)
-
-    def save(self):
-        provider = PROVIDERS[self.provider.get()]
-        name = self.name.get().strip()
-        key = self.key.get().strip()
-        if not key:
-            self.status.set("Informe a chave de API para salvar.")
+            self.message.set("Cole a chave criada no GroqCloud.")
             return
         try:
-            if provider == "groq":
-                groq_api.validate_key_format(key)
-            if self.credentials.exists(provider, name) and not messagebox.askyesno(
-                "Substituir chave", f'Deseja substituir a chave "{name}"?', parent=self.tab,
-            ):
-                return
-            self.credentials.save(provider, key, name)
+            provider = groq_connection(key)
         except (ValueError, groq_api.GroqError) as error:
-            self.status.set(str(error))
-        except OSError:
-            self.status.set("O Windows não conseguiu salvar a chave.")
-        else:
-            self.name.delete(0, "end")
-            self.key.delete(0, "end")
-            self.refresh(preferred=name, status="Chave salva.")
-            self.on_change()
-
-    def remove(self):
-        name = self.selected.get()
-        if not messagebox.askyesno(
-            "Remover chave", f'Deseja remover a chave "{name}" do ChatProbe?', parent=self.tab,
-        ):
+            self.message.set(str(error))
             return
+        result = self.pending = Queue()
+        self.save_button.state(["disabled"])
+        self.key_entry.state(["disabled"])
+        self.message.set("Validando a chave e o acesso ao modelo na Groq…")
+
+        def worker():
+            try:
+                provider.check_connection()
+                result.put("")
+            except ProviderError as error:
+                if error.code == "auth":
+                    result.put("A Groq recusou esta chave. Confira se ela está ativa no GroqCloud.")
+                else:
+                    result.put(str(error))
+            except (OSError, ValueError):
+                result.put("Falha ao consultar a Groq. Confira sua conexão e tente novamente.")
+
+        Thread(target=worker, daemon=True).start()
+        self.last_after = self.after(80, self.finish, key)
+
+    def finish(self, key):
         try:
-            self.credentials.remove(PROVIDERS[self.provider.get()], name)
-        except OSError:
-            self.status.set("O Windows não conseguiu remover a chave.")
+            error = self.pending.get_nowait()
+        except Empty:
+            self.last_after = self.after(80, self.finish, key)
+            return
+        self.last_after = self.pending = None
+        self.save_button.state(["!disabled"])
+        self.key_entry.state(["!disabled"])
+        if error:
+            self.message.set(error)
+            return
+        saved = self.access.save_verified(key)
+        self.key_entry.delete(0, "end")
+        if saved:
+            self.message.set("Chave validada e salva. Você já pode iniciar um teste.")
+        elif self.access.credentials:
+            self.message.set("Chave validada para esta sessão. O Windows não permitiu salvá-la.")
         else:
-            self.refresh(status="Chave removida.")
-            self.on_change()
+            self.message.set("Chave validada para esta sessão.")
+
+    def cancel_poll(self, event):
+        if event.widget is self and self.last_after is not None:
+            self.after_cancel(self.last_after)

@@ -6,6 +6,7 @@ from time import time
 from uuid import uuid4
 
 from src.chatprobe.browser.timing import utc_now
+from src.chatprobe.storage.history_metadata import PROVIDER_FIELDS, fields, public_settings, public_url
 
 
 LEASE_SECONDS = 90
@@ -34,26 +35,45 @@ class QueueStore:
 
     def create(self, snapshot, prompts, scheduled=None):
         identifier = uuid4().hex
+        stamp = utc_now()
+        title = (snapshot.get("batch_title") or "").strip()
+        title = title or datetime.fromisoformat(stamp).astimezone().strftime("Lote de testes — %d/%m/%Y às %H:%M")
+        provider = snapshot.get("provider") or {}
+        settings = {**public_settings(snapshot), "environment": public_url(snapshot.get("url")),
+                    "provider": fields(provider, PROVIDER_FIELDS), "browser": "Chromium"}
         with self.store.transaction() as db:
             db.execute("INSERT INTO execution_queues VALUES (?,?,?,?,NULL,?)",
                        (identifier, json.dumps(snapshot), "scheduled" if scheduled else "pending",
-                        scheduled, utc_now()))
+                        scheduled, stamp))
+            db.execute("""INSERT INTO batch_history(id,title,created_at,version,source_id,settings)
+                          VALUES (?,?,?,?,?,?)""", (identifier, title, stamp, snapshot.get("version"),
+                          snapshot.get("source_batch_id"), json.dumps(settings)))
             db.executemany("INSERT INTO queue_items VALUES (?,?,?,'pending',NULL)",
                            ((identifier, i, prompt) for i, prompt in enumerate(prompts, 1)))
         return identifier
 
     def claim(self, identifier, owner):
         with self.store.transaction() as db:
-            return bool(db.execute(
+            claimed = db.execute(
                 """UPDATE execution_queues SET status='running',owner=?,updated_at=?
                    WHERE id=? AND status IN ('pending','scheduled','interrupted') AND EXISTS
                    (SELECT 1 FROM queue_items WHERE queue_id=? AND status='pending')""",
-                (owner, utc_now(), identifier, identifier)).rowcount)
+                (owner, utc_now(), identifier, identifier)).rowcount
+            if claimed:
+                db.execute("UPDATE batch_history SET started_at=COALESCE(started_at,?),ended_at=NULL,paused=0 WHERE id=?",
+                           (utc_now(), identifier))
+            return bool(claimed)
 
     def heartbeat(self, identifier, owner):
         with self.store.transaction() as db:
             db.execute("UPDATE execution_queues SET updated_at=? WHERE id=? AND owner=? AND status='running'",
                        (utc_now(), identifier, owner))
+
+    def set_paused(self, identifier, owner, paused):
+        with self.store.transaction() as db:
+            db.execute("""UPDATE batch_history SET paused=? WHERE id=? AND EXISTS (
+                       SELECT 1 FROM execution_queues WHERE id=? AND status='running' AND owner=?)""",
+                       (int(paused), identifier, identifier, owner))
 
     def start_item(self, identifier, position):
         with self.store.transaction() as db:
@@ -77,13 +97,21 @@ class QueueStore:
                        (status, json.dumps(result) if result else None, identifier, position))
 
     def reconcile_running(self, db, identifier):
+        timestamp = utc_now()
+        db.execute("""UPDATE test_attempts SET payload=json_set(payload,'$.status','stopped',
+                      '$.reason','unexpected_interruption','$.ended_at',?)
+                      WHERE json_extract(payload,'$.status')='running' AND test_id IN
+                      (SELECT id FROM tests WHERE batch_id=?)""", (timestamp, identifier))
+        db.execute("""INSERT INTO events(test_id,kind,occurred_at)
+                      SELECT id,'unexpected_interruption',? FROM tests WHERE batch_id=? AND status='running'""",
+                   (timestamp, identifier))
         db.execute("""UPDATE tests SET status='stopped',termination_reason='interrupted',ended_at=?
-                      WHERE batch_id=? AND status='running'""", (utc_now(), identifier))
+                      WHERE batch_id=? AND status='running'""", (timestamp, identifier))
         db.execute("""UPDATE queue_items SET status=COALESCE(
                       (SELECT status FROM tests WHERE batch_id=? AND test_number=position), 'pending')
                       WHERE queue_id=? AND status='running'""", (identifier, identifier))
 
-    def close(self, identifier, owner):
+    def close(self, identifier, owner, *, failed=False):
         with self.store.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
             owned = db.execute("SELECT 1 FROM execution_queues WHERE id=? AND owner=? AND status='running'",
@@ -92,10 +120,11 @@ class QueueStore:
                 return
             self.reconcile_running(db, identifier)
             db.execute(
-                """UPDATE execution_queues SET status=CASE WHEN EXISTS
+                """UPDATE execution_queues SET status=CASE WHEN ? THEN 'failed' WHEN EXISTS
                    (SELECT 1 FROM queue_items WHERE queue_id=? AND status='pending')
                    THEN 'interrupted' ELSE 'finished' END,owner=NULL,updated_at=? WHERE id=? AND owner=?""",
-                (identifier, utc_now(), identifier, owner))
+                (failed, identifier, utc_now(), identifier, owner))
+            db.execute("UPDATE batch_history SET ended_at=? WHERE id=?", (utc_now(), identifier))
 
     def cancel(self, identifier):
         with self.store.transaction() as db:
@@ -120,12 +149,14 @@ class QueueStore:
                 self.reconcile_running(db, identifier)
                 db.execute("UPDATE execution_queues SET status='interrupted',owner=NULL,updated_at=? WHERE id=?",
                            (utc_now(), identifier))
+                db.execute("UPDATE batch_history SET ended_at=? WHERE id=?", (utc_now(), identifier))
 
     def available(self):
         with self.store.transaction() as db:
             return db.execute("""SELECT id,status,scheduled_at FROM execution_queues
-                                 WHERE status='scheduled' OR (status IN ('interrupted','pending') AND EXISTS
-                                 (SELECT 1 FROM queue_items WHERE queue_id=id AND status='pending'))
+                                 WHERE NOT EXISTS (SELECT 1 FROM batch_history h WHERE h.id=execution_queues.id AND h.imported_at IS NOT NULL)
+                                 AND (status='scheduled' OR (status IN ('interrupted','pending') AND EXISTS
+                                 (SELECT 1 FROM queue_items WHERE queue_id=id AND status='pending')))
                                  ORDER BY updated_at""").fetchall()
 
     def read(self, identifier):

@@ -15,13 +15,13 @@ from src.chatprobe.storage.history_metadata import (
 )
 
 
-TOKEN_FIELDS = {"input_tokens", "output_tokens", "total_tokens"}
+TOKEN_FIELDS = {"input_tokens", "output_tokens", "total_tokens", "cached_tokens"}
 EXPORT_FIELDS = (
     "id", "batch_id", "test", "source_test_id", "title", "prompt_text", "product", "url", "mode",
     "execution_type", "started_at", "ended_at", "duration_seconds", "status", "termination_reason",
     "application_version", "interactions", "requests", "known_tokens", "estimated_tokens",
     "model_seconds", "processing_seconds", "detail", "provider", "settings", "token_usage",
-    "wait_seconds", "turns", "events", "api_calls", "attempts",
+    "wait_seconds", "turns", "events", "api_calls", "attempts", "tags",
 )
 
 
@@ -128,7 +128,7 @@ def normalize_import(item, group):
     result["attempts"] = {}
     if isinstance(attempts, list):
         for attempt in attempts:
-            if not isinstance(attempt, dict) or type(attempt.get("attempt")) is not int or attempt["attempt"] not in (1, 2):
+            if not isinstance(attempt, dict) or type(attempt.get("attempt")) is not int or not 1 <= attempt["attempt"] <= 10000:
                 continue
             number = attempt["attempt"]
             result["attempts"][number] = {
@@ -138,6 +138,7 @@ def normalize_import(item, group):
                 "duration_seconds": duration_value(attempt.get("duration_seconds")),
                 "requests": count_value(attempt.get("requests")),
             }
+    result["tags"] = [tag for tag in item.get("tags", []) if isinstance(tag, str)] if isinstance(item.get("tags"), list) else []
     calls = item.get("api_calls")
     result["api_calls"] = [extract_call(call) for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
     if result["requests"] is None and result["api_calls"]:
@@ -166,7 +167,7 @@ def normalize_import(item, group):
 
 
 def extract_call(call):
-    return {"started_at": utc_value(call.get("started_at")), "outcome": public_detail(call.get("outcome")),
+    return {"started_at": utc_value(call.get("started_at")), "attempt": count_value(call.get("attempt")), "http_status": count_value(call.get("http_status")), "outcome": public_detail(call.get("outcome")),
             "interaction": count_value(call.get("interaction")), "estimated": count_value(
                 call.get("estimated", call.get("estimated_tokens"))),
             "actual": count_value(call.get("actual")), "token_usage": token_fields(call.get("token_usage")),
@@ -200,40 +201,47 @@ def import_reports(store, payload):
                 outcome.duplicates += 1
                 continue
             identifier = identifier or uuid4().hex
-            source = record["source_test_id"]
-            if not source or not db.execute("SELECT 1 FROM tests WHERE id=?", (source,)).fetchone():
-                source = None
-            db.execute("""INSERT INTO tests (id,batch_id,test_number,mode,started_at,ended_at,duration_seconds,
-              status,termination_reason,provider_json,token_usage_json,title,prompt_text,product,target_url,
-              execution_type,settings_json,application_version,detail,import_hash,imported_at,
-              interactions_recorded,requests_recorded,source_test_id,wait_json,processing_seconds,imported_metrics_json)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (identifier, batch_id, number, record["mode"], record["started_at"] or "", record["ended_at"],
-                        record["duration_seconds"], record["status"], record["termination_reason"],
-                        json.dumps(record["provider"]), json.dumps(record["token_usage"]),
-                        record["title"], record["prompt_text"], record["product"], record["url"],
-                        record["execution_type"], json.dumps(record["settings"]), record["application_version"],
-                        record["detail"], fingerprint, utc_now(), len(record["turns"]), record["requests"], source,
-                        json.dumps(record["wait_seconds"]), record["processing_seconds"],
-                        json.dumps({name: record[name] for name in ("api_calls", "estimated_tokens", "model_seconds")})))
-            for turn_number, turn in enumerate(record["turns"], 1):
-                db.execute("INSERT INTO messages VALUES (?,?,'user',0,?,?)",
-                           (identifier, turn_number, turn["message"], turn["sent_at"] or ""))
-                db.executemany("INSERT INTO messages VALUES (?,?,'bot',?,?,?)", (
-                    (identifier, turn_number, position, reply, stamp or "")
-                    for position, (reply, stamp) in enumerate(zip(turn["replies"], turn["reply_received_at"]))
-                ))
-            db.executemany("INSERT INTO test_attempts VALUES (?,?,?)",
-                           ((identifier, number, json.dumps(attempt)) for number, attempt in record["attempts"].items()))
-            db.executemany("INSERT INTO events(test_id,kind,occurred_at) VALUES (?,?,?)", (
-                (identifier, event["kind"], event["occurred_at"] or "") for event in record["events"]
-            ))
+            insert_report(db, record, identifier, batch_id, number, fingerprint)
             outcome.imported += 1
     return outcome
 
 
+def insert_report(db, record, identifier, batch_id, number, fingerprint):
+    source = record["source_test_id"]
+    if not source or not db.execute("SELECT 1 FROM tests WHERE id=?", (source,)).fetchone():
+        source = None
+    db.execute("""INSERT INTO tests (id,batch_id,test_number,mode,started_at,ended_at,duration_seconds,
+      status,termination_reason,provider_json,token_usage_json,title,prompt_text,product,target_url,
+      execution_type,settings_json,application_version,detail,import_hash,imported_at,
+      interactions_recorded,requests_recorded,source_test_id,wait_json,processing_seconds,imported_metrics_json)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (identifier, batch_id, number, record["mode"], record["started_at"] or "", record["ended_at"],
+                record["duration_seconds"], record["status"], record["termination_reason"],
+                json.dumps(record["provider"]), json.dumps(record["token_usage"]),
+                record["title"], record["prompt_text"], record["product"], record["url"],
+                record["execution_type"], json.dumps(record["settings"]), record["application_version"],
+                record["detail"], fingerprint, utc_now(), len(record["turns"]), record["requests"], source,
+                json.dumps(record["wait_seconds"]), record["processing_seconds"],
+                json.dumps({name: record[name] for name in ("api_calls", "estimated_tokens", "model_seconds")})))
+    db.execute("UPDATE tests SET tags_json=? WHERE id=?", (json.dumps(record.get("tags", [])), identifier))
+    for turn_number, turn in enumerate(record["turns"], 1):
+        db.execute("INSERT INTO messages VALUES (?,?,'user',0,?,?)",
+                   (identifier, turn_number, turn["message"], turn["sent_at"] or ""))
+        db.executemany("INSERT INTO messages VALUES (?,?,'bot',?,?,?)", (
+            (identifier, turn_number, position, reply, stamp or "")
+            for position, (reply, stamp) in enumerate(zip(turn["replies"], turn["reply_received_at"]))
+        ))
+    db.executemany("INSERT INTO test_attempts VALUES (?,?,?)",
+                   ((identifier, number, json.dumps(attempt)) for number, attempt in record["attempts"].items()))
+    db.executemany("INSERT INTO events(test_id,kind,occurred_at) VALUES (?,?,?)", (
+        (identifier, event["kind"], event["occurred_at"] or "") for event in record["events"]
+    ))
+
+
 def export_records(records, format):
     rows = [{key: record[key] for key in EXPORT_FIELDS if key in record} for record in records]
+    if format == "txt":
+        return plain_conversation(rows[0]) if len(rows) == 1 else plain_batch("Testes selecionados", rows)
     if format == "json":
         return json.dumps({"format": "chatprobe-history", "tests": rows}, ensure_ascii=False, indent=2) + "\n"
     if format == "csv":
@@ -263,6 +271,30 @@ def export_records(records, format):
                 time = timestamps[index] if index < len(timestamps) else None
                 lines.extend(["", "### Chatbot · " + (time or "horário desconhecido"), markdown_block(reply)])
     return "\n".join(lines) + "\n"
+
+
+def plain_conversation(record):
+    messages = []
+    for turn in record.get("turns", ()):
+        messages.append("CLIENTE:\n\n" + turn["message"])
+        messages.extend("CHATBOT:\n\n" + reply for reply in turn["replies"])
+    return "\n\n".join(messages)
+
+
+def plain_batch(title, records, *, all_attempts=False):
+    lines = [f"LOTE: {title}"]
+    separator = "=" * 40
+    for index, record in enumerate(records, 1):
+        number = record.get("test") or index
+        lines.append(f"{separator}\nTESTE {number:02} — {record.get('title') or 'Sem título'}\n{separator}")
+        if all_attempts and record.get("attempts"):
+            for attempt in record["attempts"]:
+                caption = f"TENTATIVA {attempt['attempt']:02}"
+                content = plain_conversation(attempt)
+                lines.append(caption + "\n\n" + (content or "Nenhuma conversa registrada nesta tentativa."))
+        else:
+            lines.append(plain_conversation(record) or "Nenhuma conversa registrada.")
+    return "\n\n".join(lines) + "\n"
 
 
 def safe_cell(value):

@@ -27,9 +27,9 @@ class GroqLimitError(GroqError):
 def validate_key_format(key):
     if not key or not key.isascii() or not key.isprintable():
         raise GroqError("A chave salva tem um formato inválido.")
-    if key.startswith("grok_"):
+    if key.casefold().startswith(("grok_", "xai-")):
         raise GroqError(
-            "O prefixo grok_ é de outro serviço. Crie uma chave da Groq em console.groq.com/keys."
+            "Esta chave é de outro serviço. Crie a chave da Groq em console.groq.com/keys."
         )
 
 

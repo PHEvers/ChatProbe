@@ -104,11 +104,11 @@ class CredentialLease:
             if error.code == "auth":
                 if self.pool.failover and self.pool.strategy != "fixed":
                     self.release()
-                    raise ProviderError("credential_failover") from None
+                    raise ProviderError("credential_failover", http_status=error.http_status) from None
                 if self.pool.strategy == "fixed" or all(
                     self.pool.usage[key].unavailable for key in self.pool.providers
                 ):
-                    raise ProviderError("credentials") from None
+                    raise ProviderError("credentials", http_status=error.http_status) from None
             raise
         usage = result[1] if method == "complete" else result.usage
         tokens = usage.get("total_tokens") or 0

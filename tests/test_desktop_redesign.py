@@ -190,7 +190,7 @@ class TkTests(unittest.TestCase):
         expanded = view.expand()
         self.assertEqual(expanded.messages, view.messages)
         expanded.copy()
-        self.assertIn("Chatbot\n  Resposta", self.root.clipboard_get())
+        self.assertIn("CHATBOT:\n\n  Resposta", self.root.clipboard_get())
 
 
     def test_conversation_search_can_navigate_and_keep_the_full_transcript(self):
@@ -232,6 +232,13 @@ class TkTests(unittest.TestCase):
                 window = desktop.ChatProbeWindow(self.root)
                 self.root.geometry("800x620")
                 self.root.update()
+                self.assertEqual(window.mode, desktop.GROQ_MODE)
+                window.open_groq_settings()
+                self.root.update()
+                self.assertTrue(window.groq_setup.key_entry.winfo_ismapped())
+                self.assertEqual(window.advanced_panel.winfo_manager(), "")
+                window.tabs.select(window.test_tab)
+                self.root.update()
                 self.assertLess(window.prompt_editor.winfo_rootx(), window.conversation.winfo_rootx())
                 self.assertGreaterEqual(window.expand_conversation.winfo_width(),
                                         window.expand_conversation.winfo_reqwidth())
@@ -242,6 +249,8 @@ class TkTests(unittest.TestCase):
                 window.test_scroll.canvas.yview_moveto(1)
                 self.root.update()
                 self.assertTrue(window.run_button.winfo_viewable())
+                window.advanced_providers.set(True)
+                window.toggle_advanced_providers()
                 window.switch_mode(desktop.AI_MODE)
                 self.assertEqual(window.prompt_editor.scenario_label.cget("text"), "Prompt inicial")
                 self.assertIn("tokens estimados", window.prompt_editor.estimate.cget("text"))

@@ -9,8 +9,10 @@ def token_estimate(text):
 
 
 class PromptEditor(ttk.Frame):
-    def __init__(self, parent, *, title=True, expandable=True, rows=5, readonly=False, scenario=False, expand_panel=None):
-        super().__init__(parent, style="Panel.TFrame" if scenario else "TFrame")
+    def __init__(self, parent, *, title=True, expandable=True, rows=5, readonly=False, scenario=False, expand_panel=None,
+                 panel=False):
+        panel_style = "Panel.TFrame" if scenario or panel else "TFrame"
+        super().__init__(parent, style=panel_style)
         self.palette = None
         self.scenario = scenario
         self.readonly = readonly
@@ -33,7 +35,7 @@ class PromptEditor(ttk.Frame):
             if expandable:
                 self.expander = ttk.Button(row, text="Ampliar editor", command=self.expand)
                 self.expander.pack(side="right", padx=(6, 0))
-        container = ttk.Frame(self, style="Panel.TFrame" if scenario else "TFrame")
+        container = ttk.Frame(self, style=panel_style)
         container.pack(fill="both", expand=True)
         self.text = tk.Text(container, wrap="word", width=18, height=rows, padx=10, pady=8,
                             undo=True, maxundo=-1, relief="flat", font="TkDefaultFont")
@@ -41,7 +43,7 @@ class PromptEditor(ttk.Frame):
         scrollbar.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
         self.text.configure(yscrollcommand=scrollbar.set)
-        footer = ttk.Frame(self, style="Panel.TFrame" if scenario else "TFrame")
+        footer = ttk.Frame(self, style=panel_style)
         footer.bind("<Configure>", self.wrap_stats)
         footer.pack(side="bottom", fill="x", pady=(5, 0), before=container)
         if scenario:
@@ -56,10 +58,11 @@ class PromptEditor(ttk.Frame):
             self.estimate.grid_remove()
             figures.bind("<Configure>", self.arrange_figures)
         else:
-            self.stats = ttk.Label(footer, style="Subtitle.TLabel")
+            self.stats = ttk.Label(footer, style="PanelMuted.TLabel" if panel else "Subtitle.TLabel")
             self.stats.pack(side="left")
             if expandable and not title:
-                self.expander = ttk.Button(footer, text="Ampliar editor", command=self.expand)
+                self.expander = ttk.Button(footer, text="Ampliar editor", command=self.expand,
+                                           style="Quiet.TButton" if panel else "TButton")
                 self.expander.pack(side="right")
         self.text.bind("<<Modified>>", self.refresh_stats)
         self.text.bind("<Control-a>", self.select_all)

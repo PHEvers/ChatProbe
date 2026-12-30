@@ -1,5 +1,34 @@
 # Changelog
 
+## 30.12.2026-9.2.22
+
+- Define a Groq como padrão e simplifica o cadastro para colar, validar e salvar uma única chave.
+- Reúne outros modos e perfis em opções avançadas, com acesso às configurações já existentes.
+
+## 29.12.2026-9.2.21
+
+- Atualiza os temas claro e escuro, suaviza cantos, ícones e balões da conversa e renderiza a janela com o DPI do Windows.
+- Simplifica o cabeçalho e melhora a hierarquia visual da Biblioteca de prompts.
+
+## 18.12.2026-9.2.20
+
+- Cotas internas passam a gerar avisos e contagens sem interromper a fila. É possível desativar os avisos ou zerar a contagem interna preservando o histórico.
+- Limites respondidos pelo provedor são contabilizados à parte e a fila segue com os outros testes se uma chamada não puder ser concluída.
+
+## 18.12.2026-9.2.19
+
+- Fila informa o motivo da espera, previsão de liberação e orçamento de espera nas interrupções por cota.
+
+## 17.12.2026-9.2.18
+
+- Histórico de lotes com plano preservado, importação e exportação, reexecução pela fila e comparação.
+- Tentativas progressivas com conversas próprias, snapshots de cotas e indicadores operacionais por versão.
+- Visualizador com cópia em texto simples, navegação de lote e busca na conversa.
+
+## 16.12.2026-9.2.17
+
+- O modelo de importação da Biblioteca mantém título, tags e prompt e inclui perfil do cliente, relato literal e contextualização.
+
 ## 16.12.2026-9.2.16
 
 - O menu alternativo do Cortex inclui DEGUST, NEEMO, TASTE ONE, Plugg.to e Linx Commerce, além de MENEW. QR LINX, D-TEF e CONECTIVIDADE aceitam o CNPJ alternativo nas configurações.

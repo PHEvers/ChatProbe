@@ -13,7 +13,7 @@ import tkinter as tk
 from dataclasses import asdict, replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from src.chatprobe import groq_api, ollama_api
@@ -22,9 +22,9 @@ from src.chatprobe.browser.timing import ExecutionTiming
 from src.chatprobe.browser.version import VERSION
 from src.chatprobe.chat_url import validate_chat_url
 from src.chatprobe.desktop_conversation import ConversationView
-from src.chatprobe.desktop_keys import KeysTab
+from src.chatprobe.desktop_keys import GroqKeyAccess, GroqKeyForm, groq_connection
 from src.chatprobe.desktop_execution import ExecutionDialog, TPM_PRESETS
-from src.chatprobe.desktop_history import HistoryView
+from src.chatprobe.desktop_batch_history import HistoryWorkspace
 from src.chatprobe.desktop_evaluation import evaluate_automatic, evaluate_selection
 from src.chatprobe.desktop_support import SupportView, check_startup, setup_assistant
 from src.chatprobe.desktop_library import LibraryView
@@ -37,13 +37,12 @@ from src.chatprobe.desktop_layout import (
 from src.chatprobe.desktop_prompt import PromptEditor
 from src.chatprobe.desktop_providers import ProviderManager
 from src.chatprobe.desktop_preferences import SETTINGS_FILE, load_preferences, report_paths, save_preferences, save_report, write_text_atomically
-from src.chatprobe.desktop_theme import DesktopTheme
+from src.chatprobe.desktop_theme import DesktopTheme, enable_windows_dpi
 from src.chatprobe.provider_catalog import ProviderCatalog
 from src.chatprobe.providers import PRESETS, Provider, ProviderError, ProviderProfile
 from src.chatprobe.runner import batch
 from src.chatprobe.runner.reports import TERMINATION_LABELS, execution_summary, legacy_conversation
 from src.chatprobe.storage.sqlite_store import DEFAULT_DATABASE, RunStore
-from src.chatprobe.storage.history import HistoryStore
 from src.chatprobe.storage.queues import QueueStore, scheduled_timestamp
 from src.chatprobe.runner.consumption import (ConsumptionLedger, ExecutionOptions, NIGHT_OPTIONS, quota_tpm)
 from src.chatprobe.windows_credentials import WindowsCredentials
@@ -80,10 +79,11 @@ class ChatProbeWindow:
         self.pause_buttons = []
         self.stop_buttons = []
         self.credentials = WindowsCredentials() if sys.platform == "win32" else None
-        self.modes = (GROQ_MODE, OLLAMA_MODE, JSON_MODE, AI_MODE) if self.credentials else (
-            JSON_MODE, AI_MODE, OLLAMA_MODE,
-        )
+        self.modes = (GROQ_MODE, OLLAMA_MODE, JSON_MODE, AI_MODE)
         self.preferences = load_preferences()
+        self.quota_alerts = Event()
+        if self.preferences.quota_alerts:
+            self.quota_alerts.set()
         try:
             self.execution_options = ExecutionOptions(**(self.preferences.execution or {}))
         except (TypeError, ValueError):
@@ -107,16 +107,20 @@ class ChatProbeWindow:
         self.last_metrics = 0
         try:
             self.queue_store = QueueStore(RunStore(DEFAULT_DATABASE, timeout=0.1))
+            self.queue_store.store.recover_individuals()
         except (OSError, sqlite3.Error):
             pass
         self.provider_fields = []
         self.provider_manager = None
         try:
             self.catalog = ProviderCatalog(self.credentials, legacy_ollama_model=self.preferences.ollama_model,
-                                           legacy_mode=self.preferences.mode)
+                                           legacy_mode=self.preferences.mode or GROQ_MODE)
         except (OSError, ValueError, TypeError, KeyError):
             self.catalog = None
-        self.mode = self.preferences.mode if self.preferences.mode in self.modes else self.modes[0]
+        self.groq_access = GroqKeyAccess(self.credentials, self.catalog)
+        self.mode = self.preferences.mode if (
+            self.preferences.advanced_providers and self.preferences.mode in self.modes
+        ) else GROQ_MODE
         self.theme = DesktopTheme(root)
         self.theme.apply(self.preferences.dark_mode)
         self.prompt_titles = {}
@@ -140,10 +144,12 @@ class ChatProbeWindow:
         content.pack(fill="both", expand=True)
         self.status = tk.StringVar(value="Escolha um produto e escreva a primeira mensagem do teste.")
         self.warning = tk.StringVar()
+        self.quota_status = tk.StringVar()
+        self.quota_counts = {'local': 0, 'provider': 0}
         self.run_status = tk.StringVar()
         self.metrics = tk.StringVar()
         self.profile_summary = tk.StringVar()
-        self.indicators = ExecutionPanel(content, self.status, self.run_status, self.warning, self.metrics)
+        self.indicators = ExecutionPanel(content, self.status, self.run_status, self.warning, self.metrics, self.quota_status)
         self.indicators.pack(side="bottom", fill="x", pady=(8, 0))
         self.toast = ttk.Label(content, style="Toast.TLabel", padding=(12, 8), wraplength=360)
         self.toast_timer = None
@@ -171,9 +177,11 @@ class ChatProbeWindow:
         self.open_folder_button.pack(side="right")
         columns.pack(fill="both", expand=True)
         self.build_night_tab(self.queue_tab)
-        self.history = HistoryView(self.history_tab, HistoryStore(self.queue_store.store) if self.queue_store else None,
-                                   self.stage_history, self.enqueue_history, running=lambda: self.running)
-        self.history.pack(fill="both", expand=True)
+        self.history_workspace = HistoryWorkspace(
+            self.history_tab, self.queue_store.store if self.queue_store else None,
+            self.stage_history, self.enqueue_history, running=lambda: self.running)
+        self.history_workspace.pack(fill="both", expand=True)
+        self.history = self.history_workspace.history
         self.executions_tab = ttk.Button(self.history.review_tools, text="Execuções", style="Primary.TButton",
                                          command=self.history.refresh)
         self.executions_tab.pack(side="left", padx=(0, 4))
@@ -218,7 +226,7 @@ class ChatProbeWindow:
 
     def select_page(self, page):
         if page is self.history_tab:
-            self.history.refresh()
+            self.history_workspace.refresh()
 
     def open_history_review(self, section):
         if not self.history.listing.selection():
@@ -409,13 +417,41 @@ class ChatProbeWindow:
         if hasattr(self, "ollama_model"):
             self.update_profile_summary()
 
+    def refresh_provider_settings(self):
+        self.refresh_providers()
+        self.groq_setup.refresh()
+
+    def open_groq_settings(self):
+        self.tabs.select(self.settings_tab)
+        self.select_settings("Provedores")
+        self.groq_setup.refresh()
+        self.groq_setup.key_entry.focus_set()
+
+    def toggle_advanced_providers(self):
+        enabled = self.advanced_providers.get()
+        mode = self.mode if enabled else GROQ_MODE
+        if not self.update_preferences(replace(self.preferences, advanced_providers=enabled, mode=mode)):
+            self.advanced_providers.set(self.preferences.advanced_providers)
+            return
+        if not enabled and self.provider_manager is not None and self.provider_manager.winfo_exists():
+            self.provider_manager.destroy()
+        if mode != self.mode:
+            if self.rerun_draft:
+                self.clear_rerun()
+            self.switch_mode(mode)
+        else:
+            self.show_mode_fields()
+
     def open_provider_manager(self):
+        if not self.preferences.advanced_providers:
+            self.open_groq_settings()
+            return
         if self.catalog is None:
             messagebox.showerror("Provedores de IA", "Não foi possível carregar o catálogo local.",
                                  parent=self.root)
             return
         if self.provider_manager is None or not self.provider_manager.winfo_exists():
-            self.provider_manager = ProviderManager(self.root, self.catalog, self.refresh_providers, DEFAULT_DATABASE)
+            self.provider_manager = ProviderManager(self.root, self.catalog, self.refresh_provider_settings, DEFAULT_DATABASE)
         else:
             self.provider_manager.lift()
 
@@ -447,6 +483,9 @@ class ChatProbeWindow:
         self.night_limit_label = ttk.Label(parameters, text="Máx. interações")
         self.night_limit = ttk.Entry(parameters, width=4)
         self.night_limit.insert(0, str(batch.DEFAULT_MAX_CUSTOMER_MESSAGES))
+        ttk.Label(parameters, text="Nome do lote (opcional)").pack(side="left", padx=(12, 5))
+        self.night_batch_title = ttk.Entry(parameters, width=16)
+        self.night_batch_title.pack(side="left", fill="x", expand=True)
 
         self.execution_summary_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.execution_summary_text, style="Subtitle.TLabel",
@@ -477,6 +516,7 @@ class ChatProbeWindow:
         menu.add_command(label="Configurar perfil da fila…", command=lambda: self.edit_execution(queue=True))
         menu.add_command(label="Monitor de consumo…", command=self.open_consumption_chart)
         menu.add_command(label="Recuperar ou cancelar fila…", command=self.manage_saved_queues)
+        menu.add_command(label="Zerar contagem de cotas internas", command=self.reset_local_quota)
         queue_options.configure(menu=menu)
         queue_options.pack(side="left", padx=6)
 
@@ -591,8 +631,16 @@ class ChatProbeWindow:
             row=3, column=0, columnspan=2, sticky="w",
         )
 
-        execution = ttk.Labelframe(providers, text="Modo de execução", padding=12, style="Card.TLabelframe")
-        execution.pack(fill="x", pady=(0, 10))
+        self.groq_setup = GroqKeyForm(providers, self.groq_access)
+        self.groq_setup.pack(fill="x", pady=(0, 10))
+        self.advanced_providers = tk.BooleanVar(value=self.preferences.advanced_providers)
+        self.advanced_toggle = ttk.Checkbutton(
+            providers, text="Opções avançadas de provedores", variable=self.advanced_providers,
+            command=self.toggle_advanced_providers,
+        )
+        self.advanced_toggle.pack(anchor="w", pady=(0, 8))
+        self.advanced_panel = ttk.Labelframe(providers, text="Modos e perfis", padding=12, style="Card.TLabelframe")
+        execution = self.advanced_panel
         execution.columnconfigure(1, weight=1)
         ttk.Label(execution, text="Modo", style="PanelMuted.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 10))
@@ -600,13 +648,6 @@ class ChatProbeWindow:
         self.mode_field.set(self.mode)
         self.mode_field.grid(row=0, column=1, sticky="ew")
         self.mode_field.bind("<<ComboboxSelected>>", self.change_mode)
-        self.groq_key_label = ttk.Label(execution, text="Chave Groq")
-        self.groq_key = ttk.Combobox(execution, state="readonly", width=20, postcommand=self.refresh_test_keys)
-        self.groq_notice = ttk.Label(
-            execution, text=f"Usa só a chave selecionada e o modelo {groq_api.MODEL}. "
-                            "Para revezar chaves, selecione Provedor de IA.",
-            wraplength=485, style="PanelMuted.TLabel",
-        )
         self.api_notice = ttk.Label(
             execution, text="Abra Gerenciar provedores para escolher um modelo, cadastrar chaves e configurar o revezamento.",
             wraplength=485, style="PanelMuted.TLabel",
@@ -618,16 +659,10 @@ class ChatProbeWindow:
         self.ollama_message = tk.StringVar()
         self.ollama_notice = ttk.Label(execution, textvariable=self.ollama_message,
                                       wraplength=400, style="Subtitle.TLabel")
-        ttk.Button(providers, text="Gerenciar provedores...", command=self.open_provider_manager).pack(
-            anchor="w", pady=(0, 10))
-        if self.credentials:
-            keys_tab = ttk.Labelframe(providers, text="Chaves do modo Groq direto", padding=12)
-            keys_tab.pack(fill="x")
-            ttk.Label(keys_tab, text="Use Importar chave Groq em Gerenciar provedores para adicionar uma destas chaves a um perfil.",
-                      style="Subtitle.TLabel", wraplength=520).pack(anchor="w", pady=(0, 8))
-            self.keys_tab = KeysTab(keys_tab, self.credentials, self.refresh_test_keys)
+        ttk.Button(execution, text="Gerenciar provedores…", command=self.open_provider_manager).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
-        rules = ttk.Labelframe(consumption, text="Limite de tokens por minuto", padding=12, style="Card.TLabelframe")
+        rules = ttk.Labelframe(consumption, text="Meta de tokens por minuto", padding=12, style="Card.TLabelframe")
         rules.pack(fill="x", pady=(0, 10))
         self.hourly_index = tk.DoubleVar(value=2)
         self.hourly_summary = tk.StringVar()
@@ -644,17 +679,23 @@ class ChatProbeWindow:
             ttk.Label(labels, text=name, style="PanelMuted.TLabel").grid(row=0, column=column)
         choices = ttk.Frame(rules, style="Panel.TFrame")
         choices.pack(fill="x", pady=(10, 0))
-        ttk.Button(choices, text="Aplicar limite", style="Primary.TButton",
+        ttk.Button(choices, text="Aplicar meta", style="Primary.TButton",
                    command=self.apply_hourly_preset).pack(side="left")
         ttk.Button(choices, text="Ajustes detalhados…", command=self.edit_execution).pack(side="left", padx=8)
         ttk.Button(choices, text="Monitor de consumo", command=self.open_consumption_chart).pack(side="left")
         self.update_hourly_summary()
         ruler.configure(command=self.preview_hourly_preset)
         ttk.Label(
-            rules, text="Limite local compartilhado pelos testes com IA nos últimos 60 segundos. "
-                        "As cotas por provedor continuam valendo. Alterações valem para lotes que ainda vão iniciar.",
+            rules, text="O limite local serve para avisar sobre consumo. Os avisos não interrompem a fila. "
+                        "Use a quantidade de interações e os testes simultâneos para ajustar o volume.",
             style="PanelMuted.TLabel", wraplength=580,
         ).pack(anchor="w", pady=(8, 0))
+        quota_tools = ttk.Frame(rules)
+        quota_tools.pack(fill="x", pady=(8, 0))
+        self.quota_alerts_checked = tk.BooleanVar(value=self.quota_alerts.is_set())
+        ttk.Checkbutton(quota_tools, text="Avisar ao exceder cotas internas", variable=self.quota_alerts_checked,
+                        command=self.update_quota_alerts).pack(side="left")
+        ttk.Button(quota_tools, text="Zerar contagem interna", command=self.reset_local_quota).pack(side="left", padx=8)
         conversation = ttk.Labelframe(conversation_page, text="Comportamento das conversas", padding=12,
                                     style="Card.TLabelframe")
         conversation.pack(fill="x")
@@ -734,7 +775,7 @@ class ChatProbeWindow:
             (self.test_settings_icon, "settings", "active"),
         ):
             Navigation.paint_icon(icon, ICONS[mask], palette[color])
-        self.history.apply_palette(palette)
+        self.history_workspace.apply_palette(palette)
         self.library.editor.apply_palette(palette)
         if getattr(self, "consumption_chart", None) and self.consumption_chart.winfo_exists():
             self.consumption_chart.apply_palette(palette)
@@ -777,7 +818,7 @@ class ChatProbeWindow:
     def library_reference(self, row, run=None):
         return {"library_collection_name": self.library.library.collection_name(row[1]) if self.library.library else "", "library_prompt_id": str(row[0]), "library_collection_id": row[1],
                 "library_prompt_version": row[3], "library_collection_run_id": run,
-                "library_expected": row[2].expected, "library_product": row[2].product}
+                "library_expected": row[2].expected, "library_product": row[2].product, "tags": [tag.strip() for tag in row[2].tags.split(",") if tag.strip()]}
 
     def load_library_prompt(self, row):
         if self.running:
@@ -864,6 +905,7 @@ class ChatProbeWindow:
         key = "library_collection" if collection else "library_prompt"
         self.history.filters = {key: str(identifier)}
         self.history.page = 0
+        self.history_workspace.tabs.select(self.history)
         self.tabs.select(self.history_tab)
 
     def stage_history(self, record):
@@ -872,11 +914,11 @@ class ChatProbeWindow:
             return
         mode = HISTORY_MODES.get(record["mode"])
         if mode not in self.modes:
-            if mode == GROQ_MODE and AI_MODE in self.modes:
-                mode = AI_MODE
-            else:
-                self.history.status.set("O modo original é desconhecido ou indisponível neste computador.")
-                return
+            self.history.status.set("O modo original é desconhecido ou indisponível neste computador.")
+            return
+        if mode != GROQ_MODE and not self.preferences.advanced_providers:
+            self.history.status.set("Ative Opções avançadas de provedores em Configurações para reexecutar este teste.")
+            return
         if self.prompt_editor.expanded:
             self.history.status.set("Feche o editor ampliado antes de carregar outro prompt.")
             return
@@ -947,12 +989,14 @@ class ChatProbeWindow:
         if self.running or self.night_queue.prompt_editor.expanded:
             return
         if any(not item.get("prompt_text") or HISTORY_MODES.get(item["mode"]) != self.mode for item in records):
-            self.history.status.set("Selecione testes com prompt original e com o mesmo modo de execução da fila.")
+            message = "Selecione testes com prompt original e com o mesmo modo de execução da fila."
+            self.history_workspace.status.set(message)
+            self.history.status.set(message)
             return
         if messagebox.askyesno("Enviar à fila", f"Adicionar {len(records)} teste(s) com as condições atuais da fila?",
                                parent=self.root) and self.night_queue.append_history(records):
             self.tabs.select(self.queue_tab)
-            self.status.set(f"{len(records)} teste(s) adicionado(s) à fila.")
+            self.status.set(f"{len(records)} teste(s) adicionado(s). Revise o produto, o ambiente e o provedor antes de executar.")
 
     def verify_history_provider(self, options, start):
         draft = self.rerun_draft
@@ -1052,7 +1096,11 @@ class ChatProbeWindow:
         self.test_model_value.configure(text=summary)
 
     def show_mode_fields(self):
-        for widget in (self.groq_key_label, self.groq_key, self.groq_notice, self.api_notice,
+        if self.preferences.advanced_providers:
+            self.advanced_panel.pack(fill="x", pady=(0, 10))
+        else:
+            self.advanced_panel.pack_forget()
+        for widget in (self.api_notice,
                        self.ollama_model_label, self.ollama_model, self.ollama_notice,
                        self.message_limit_label, self.message_limit_field):
             widget.grid_remove()
@@ -1076,12 +1124,7 @@ class ChatProbeWindow:
         else:
             self.night_limit_label.pack_forget()
             self.night_limit.pack_forget()
-        if self.mode == GROQ_MODE:
-            self.groq_key_label.grid(row=2, column=0, pady=(5, 0), sticky="w")
-            self.groq_key.grid(row=2, column=1, pady=(5, 0), sticky="ew")
-            self.groq_notice.grid(row=3, column=0, columnspan=2, pady=(6, 0), sticky="w")
-            self.refresh_test_keys()
-        elif self.mode == OLLAMA_MODE:
+        if self.mode == OLLAMA_MODE:
             self.ollama_model_label.grid(row=2, column=0, pady=(5, 0), sticky="w")
             self.ollama_model.grid(row=2, column=1, pady=(5, 0), sticky="ew")
             self.ollama_notice.grid(row=3, column=0, columnspan=2, pady=(6, 0), sticky="w")
@@ -1122,18 +1165,6 @@ class ChatProbeWindow:
 
         Thread(target=worker, daemon=True).start()
         self.ollama_timer = self.root.after(80, finish)
-
-    def refresh_test_keys(self):
-        if self.mode != GROQ_MODE:
-            return
-        selected = self.groq_key.get()
-        try:
-            names = self.credentials.list_names("groq")
-        except OSError:
-            names = []
-            self.status.set("Não foi possível consultar as chaves da Groq no Windows.")
-        self.groq_key.configure(values=names)
-        self.groq_key.set(selected if selected in names else names[0] if names else "")
 
     def start(self, nightly=False, scheduled=None):
         if self.running or self.restoring:
@@ -1240,10 +1271,15 @@ class ChatProbeWindow:
                 self.status.set("O SQLite está indisponível para a fila persistente.")
                 return
             try:
+                source_batches = {origin.get("source_batch_id") for origin in self.night_queue.origins
+                                  if isinstance(origin, dict) and origin.get("source_batch_id")}
+                snapshot.update(batch_title=self.night_batch_title.get(), version=VERSION,
+                                source_batch_id=next(iter(source_batches)) if len(source_batches) == 1 else None)
                 identifier = self.queue_store.create(snapshot, prompts, scheduled)
             except (OSError, sqlite3.Error):
                 self.status.set("Falha ao registrar a fila no SQLite.")
                 return
+            self.night_batch_title.delete(0, 'end')
             if scheduled is not None:
                 self.indicators.set_state("Aguardando horário", "warning")
                 self.status.set("Fila agendada. Mantenha o aplicativo aberto e o computador ligado.")
@@ -1278,6 +1314,27 @@ class ChatProbeWindow:
             self.save_execution_options(dialog.result)
         if queue:
             self.change_queue_profile()
+
+    def update_quota_alerts(self):
+        enabled = self.quota_alerts_checked.get()
+        if not self.update_preferences(replace(self.preferences, quota_alerts=enabled)):
+            self.quota_alerts_checked.set(self.quota_alerts.is_set())
+            return
+        if enabled:
+            self.quota_alerts.set()
+        else:
+            self.quota_alerts.clear()
+
+    def reset_local_quota(self):
+        if not self.queue_store:
+            self.notify("Banco local indisponível para zerar a contagem.")
+            return
+        try:
+            ConsumptionLedger(self.queue_store.store).reset_local_usage()
+        except (OSError, sqlite3.Error):
+            self.notify("Não foi possível zerar agora. Tente novamente.")
+            return
+        self.notify("Contagem interna reiniciada. Histórico e cotas do provedor preservados.")
 
     def open_consumption_chart(self):
         window = tk.Toplevel(self.root)
@@ -1403,6 +1460,8 @@ class ChatProbeWindow:
             if not pending:
                 return False
             if options is None:
+                if snapshot["mode"] != GROQ_MODE and not self.preferences.advanced_providers:
+                    raise ValueError("Ative Opções avançadas de provedores para recuperar esta fila.")
                 options = {"max_customer_messages": snapshot["max_customer_messages"]}
                 if snapshot["mode"] == AI_MODE:
                     profile = ProviderProfile(**snapshot["provider"])
@@ -1414,20 +1473,14 @@ class ChatProbeWindow:
                 elif snapshot["mode"] == OLLAMA_MODE:
                     options["ollama_model"] = snapshot["ollama_model"]
                 elif snapshot["mode"] == GROQ_MODE:
-                    name = self.groq_key.get()
-                    if not name and self.credentials:
-                        names = self.credentials.list_names("groq")
-                        name = names[0] if names else ""
-                    secret = self.credentials.get("groq", name) if self.credentials and name else None
-                    if not secret:
-                        raise ValueError("Configure uma chave Groq para recuperar a fila.")
-                    options["key"] = secret
+                    options["key"] = self.groq_key_for_run()
             inputs = [(smoke.parse_scenario(json.loads(prompt)), "") if snapshot["mode"] == JSON_MODE
                       else (None, prompt) for _, prompt in pending]
             if not self.queue_store.claim(identifier, self.queue_owner):
                 return False
-        except (OSError, ValueError, KeyError, ProviderError, sqlite3.Error) as error:
-            self.status.set(str(error) if isinstance(error, (ValueError, ProviderError)) else "Falha ao recuperar a fila.")
+        except (OSError, ValueError, KeyError, ProviderError, groq_api.GroqError, sqlite3.Error) as error:
+            self.status.set(str(error) if isinstance(error, (ValueError, ProviderError, groq_api.GroqError))
+                            else "Falha ao recuperar a fila.")
             return False
         self.launch_execution(snapshot, len(pending), inputs, options, queue_id=identifier,
                               positions=[number for number, _ in pending],
@@ -1481,6 +1534,11 @@ class ChatProbeWindow:
         self.result_metrics.configure(text="")
         self.conversation.show()
         self.warning.set("")
+        self.quota_status.set('')
+        self.quota_counts = {'local': 0, 'provider': 0}
+        for result in self.results.values():
+            for kind in self.quota_counts:
+                self.quota_counts[kind] += result.get('quota_counts', {}).get(kind, 0)
         self.indicators.set_state("Em execução", "active")
         self.indicators.set_progress(len(self.results), self.total)
         if self.results:
@@ -1506,7 +1564,8 @@ class ChatProbeWindow:
                     "queue_id": queue_id, "queue_owner": self.queue_owner,
                     "execution": policy,
                     "related_profiles": tuple(self.catalog.profiles.values()) if self.catalog else (),
-                    "control": self.run_control, "database_path": DEFAULT_DATABASE, "history_items": history_items, **options},
+                    "control": self.run_control, "database_path": DEFAULT_DATABASE, "history_items": history_items,
+                    "quota_alerts": self.quota_alerts.is_set, **options},
         ).start()
         self.root.after(100, self.poll)
 
@@ -1538,6 +1597,15 @@ class ChatProbeWindow:
                 self.total -= 1
         return {self.queue_row_ids[position] for position in removed}
 
+    def groq_key_for_run(self):
+        try:
+            key = self.groq_access.key()
+        except (OSError, UnicodeError):
+            raise ValueError("Não foi possível ler a chave da Groq neste computador.") from None
+        if not key:
+            raise ValueError("Cadastre uma chave em Configurações → Provedores.")
+        return groq_connection(key).key
+
     def provider_options(self, message_limit, provider_field):
         max_customer_messages = batch.DEFAULT_MAX_CUSTOMER_MESSAGES
         if self.mode != JSON_MODE:
@@ -1563,18 +1631,11 @@ class ChatProbeWindow:
             except (OSError, UnicodeError):
                 raise ValueError("Não foi possível ler a credencial do provedor.") from None
         elif self.mode == GROQ_MODE:
-            key_name = self.groq_key.get()
-            if not key_name:
-                raise ValueError("Salve uma chave em Configurações → Provedores de IA e selecione-a para o teste.")
             try:
-                key = self.credentials.get("groq", key_name)
-            except (OSError, UnicodeError):
-                raise ValueError("Não foi possível ler a chave selecionada.") from None
-            if not key:
-                self.refresh_test_keys()
-                raise ValueError("A chave selecionada não está mais salva. Selecione outra.")
-            groq_api.validate_key_format(key)
-            options["key"] = key
+                options["key"] = self.groq_key_for_run()
+            except (ValueError, groq_api.GroqError):
+                self.open_groq_settings()
+                raise
         elif self.mode == OLLAMA_MODE:
             ollama_model = self.ollama_model.get()
             available = self.ollama_model.cget("values")
@@ -1588,7 +1649,7 @@ class ChatProbeWindow:
 
     def set_running(self, running):
         self.running = running
-        for widget in (self.run_button, self.night_run_button, self.mode_field, self.groq_key,
+        for widget in (self.run_button, self.night_run_button, self.mode_field, self.advanced_toggle,
                        self.ollama_model, self.total_field, self.parallel_field, self.customer_name_field,
                        self.cnpj_field, self.product_field, self.message_limit_field, self.night_product,
                        self.night_parallel, self.night_limit, self.queue_profile, *self.provider_fields):
@@ -1628,6 +1689,11 @@ class ChatProbeWindow:
             self.run_control.audit("resume")
             self.indicators.set_state("Em execução", "active")
             self.run_status.set("")
+        if self.queue_store and self.queue_id:
+            try:
+                self.queue_store.set_paused(self.queue_id, self.queue_owner, not self.run_control.ready.is_set())
+            except (OSError, sqlite3.Error):
+                self.status.set("O estado da pausa não pôde ser gravado no histórico.")
         self.update_run_buttons()
 
     def stop_batch(self):
@@ -1681,10 +1747,16 @@ class ChatProbeWindow:
                     self.active_batch_id = value
                 elif kind == "quota_scope":
                     self.quota_scope, self.quota_metadata = value
+                elif kind == "quota_notice":
+                    source, number, model, detail = value
+                    self.quota_counts[source] += 1
+                    self.quota_status.set(f"{self.quota_summary()} Último aviso: teste {number}, {model}. {detail}")
                 elif kind == "limit":
                     if value not in self.warning.get():
                         previous = self.warning.get()
-                        self.warning.set(f"{previous} {value} Nenhum novo teste será iniciado neste lote.".strip())
+                        next_steps = ("Para continuar os itens pendentes, abra Mais opções → Recuperar ou cancelar fila."
+                                      if self.queue_id else "Inicie outro teste quando o limite for liberado.")
+                        self.warning.set(f"{previous} {value} {next_steps}".strip())
                 elif kind == "storage_error":
                     previous = self.warning.get()
                     if value not in previous:
@@ -1802,10 +1874,10 @@ class ChatProbeWindow:
         if identifiers and self.history.history:
             self.history.submit(lambda: evaluate_automatic(self.history.history, identifiers), lambda _: None)
         if self.tabs.select() is self.history_tab:
-            self.history.refresh()
+            self.history_workspace.refresh()
         self.last_metrics = 0
         self.refresh_metrics()
-        completed = sum(result["termination_reason"] == "completed" for result in self.results.values())
+        completed = sum(result["status"] == "completed" for result in self.results.values())
         pending = self.total - len(self.results) - self.previously_ended
         if self.run_control.stopped.is_set() or any(
             result["status"] in {"stopped", "interrupted"} for result in self.results.values()
@@ -1822,8 +1894,16 @@ class ChatProbeWindow:
         if completed != self.total and self.run_control.stopped.is_set():
             title = "Lote parado"
         summary = f"{completed}/{self.total} teste(s) concluído(s)."
+        if any(self.quota_counts.values()):
+            summary += ' ' + self.quota_summary()
         if completed != self.total:
-            summary += f" {len(self.results) - completed} com outros motivos de encerramento. {pending} não iniciado(s)."
+            limited = sum(result["status"] == "rate_limited" for result in self.results.values())
+            errors = sum(result["status"] == "error" for result in self.results.values())
+            other = len(self.results) - completed - limited - errors
+            outcomes = [f"{count} {label}" for count, label in (
+                (limited, "com limite de consumo"), (errors, "com erro"),
+                (other, "com outro encerramento"), (pending, "não iniciado(s)")) if count]
+            summary += " " + " · ".join(outcomes) + "."
         try:
             path = self.write_report(self.report)
         except (OSError, ValueError) as error:
@@ -1839,6 +1919,10 @@ class ChatProbeWindow:
             self.open_folder_button.state(["!disabled"])
             self.status.set(f"{title}. {summary}\nArquivo salvo em {path}")
             self.notify(f"{title}. {summary}")
+
+    def quota_summary(self):
+        return (f"Cotas internas excedidas em {self.quota_counts['local']} chamada(s). "
+                f"Respostas de limite do provedor: {self.quota_counts['provider']}.")
 
     def build_result_panel(self, results):
         self.result_numbers = []
@@ -2011,6 +2095,7 @@ class ChatProbeWindow:
 def main():
     if getattr(sys, "frozen", False):
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "0"
+    enable_windows_dpi()
     root = tk.Tk()
     first_use = not SETTINGS_FILE.exists()
     app = ChatProbeWindow(root)

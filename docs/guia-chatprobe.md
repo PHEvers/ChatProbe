@@ -1,15 +1,20 @@
-# Guia do ChatProbe 9.2
+# Guia do ChatProbe
+
+A partir da versão 9.2.20, as cotas internas geram avisos de consumo sem pausar a fila. Em **Configurações → Consumo**, desligue **Avisar ao exceder cotas internas** ou selecione **Zerar contagem interna** para iniciar uma nova janela local. O histórico e o consumo efetivo na API são preservados. Quando o provedor recusa uma chamada e as retentativas se esgotam, o ChatProbe registra a ocorrência e segue com os demais testes.
+
+
+Para consultar lotes, importar históricos e avaliar a estabilidade da execução, veja [Histórico operacional](historico-operacional.md). 9.2
 
 ## Primeiro teste
 
 1. Abra o ChatProbe no Windows. Em Configurações → Geral, informe a URL de homologação autorizada, o nome e o CNPJ de teste.
-2. Em Configurações → Provedores, escolha Roteiro JSON ou configure o provedor e o modelo de IA. Para um perfil com chaves nomeadas, escolha o modo IA e o perfil na aba Teste ou Fila.
+2. Em Configurações → Provedores, cole sua chave da Groq e clique em **Validar e salvar chave**. Após a validação, a chave é usada automaticamente no Teste e na Fila. Para executar um Roteiro JSON ou escolher outro serviço, ative **Opções avançadas de provedores**.
 3. Na aba Teste, selecione o produto, escreva o prompt e clique em Iniciar teste. A conversa capturada aparece à direita. Use Ctrl + A sobre a conversa ou o menu Selecionar texto para copiar trechos específicos. Em Mais opções, ajuste o número de testes, o paralelismo e o limite de interações.
 4. Consulte Execuções no Histórico para localizar resultados e o painel Eventos para ver tentativas, horários e chamadas. Selecione testes e use Avaliações ou Regressões.
 
 ## Credenciais de IA
 
-Em Provedores → Gerenciar provedores, salve o perfil e abra Gerenciar credenciais. Adicione chaves com nomes, habilite as desejadas e escolha a estratégia. O modo Chave fixa usa a credencial selecionada. Round Robin alterna por teste, Menor carga prioriza a credencial com menos testes ativos e Prioridade tenta manter a chave principal. Habilite a troca em caso de falha de autenticação se quiser usar uma alternativa válida. Se todas as credenciais aplicáveis ficarem indisponíveis, os testes pendentes permanecem recuperáveis na fila salva.
+Para configurar várias chaves, ative **Opções avançadas de provedores**. Em Provedores → Gerenciar provedores, salve o perfil e abra Gerenciar credenciais. Adicione chaves com nomes, habilite as desejadas e escolha a estratégia. O modo Chave fixa usa a credencial selecionada. Round Robin alterna por teste, Menor carga prioriza a credencial com menos testes ativos e Prioridade tenta manter a chave principal. Habilite a troca em caso de falha de autenticação se quiser usar uma alternativa válida. Se todas as credenciais aplicáveis ficarem indisponíveis, os testes pendentes permanecem recuperáveis na fila salva.
 
 As chaves ficam no Gerenciador de Credenciais do Windows. A tabela mostra o uso conhecido pelo ChatProbe. O provedor e o modelo são mantidos durante as tentativas. Todas as chaves do perfil usam a mesma cota. Na ausência de um grupo explícito, o endereço do provedor define o agrupamento. Para coordenar perfis que compartilham uma cota, configure o mesmo grupo em cada perfil e ajuste RPM, RPD, TPM e TPD nos limites globais e de modelo.
 

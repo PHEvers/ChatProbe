@@ -16,6 +16,7 @@ FILTERS = {
     "product": "t.product", "provider": "json_extract(t.provider_json,'$.name')",
     "model": "json_extract(t.provider_json,'$.model')", "status": "t.status",
     "execution_type": "t.execution_type", "version": "t.application_version", "batch": "t.batch_id",
+    "environment": "t.target_url", "reason": "t.termination_reason",
 }
 SORTS = {
     "date": "started_at", "duration": "duration_seconds", "interactions": "interactions",
@@ -61,7 +62,7 @@ def condition(search, filters):
     search = search.strip().casefold()
     if search:
         columns = ("t.id", "t.title", "t.prompt_text", "t.product", FILTERS["provider"], FILTERS["model"],
-                   "t.termination_reason", "t.detail",
+                   "t.termination_reason", "t.detail", "t.tags_json", "t.batch_id",
                    """CASE t.termination_reason WHEN 'loop' THEN 'Loop de conversa'
                    WHEN 'completed' THEN 'Conclusão' WHEN 'interrupted' THEN 'Interrupção'
                    WHEN 'technical_error' THEN 'Erro técnico' WHEN 'api_limit' THEN 'Limite de API'
@@ -76,6 +77,7 @@ def condition(search, filters):
 
 def unpack(row):
     data = dict(row)
+    data["tags"] = json.loads(data.pop("tags_json") or "[]")
     data["settings"] = public_settings(json.loads(data.pop("settings_json") or "{}"))
     data["provider"] = fields(json.loads(data.pop("provider_json") or "{}"), PROVIDER_FIELDS)
     data["token_usage"] = json.loads(data.pop("token_usage_json") or "{}")
@@ -151,11 +153,20 @@ class HistoryStore:
                 data["turns"] = self.turns(db, identifier)
                 data["attempts"] = [json.loads(payload) for (payload,) in db.execute(
                     "SELECT payload FROM test_attempts WHERE test_id=? ORDER BY attempt", (identifier,))]
+                for attempt in data["attempts"]:
+                    number = attempt["attempt"]
+                    attempt["turns"] = [json.loads(payload) for (payload,) in db.execute(
+                        "SELECT payload FROM attempt_turns WHERE test_id=? AND attempt=? ORDER BY position",
+                        (identifier, number))]
+                    attempt["quota"] = [{"phase": phase, "occurred_at": stamp, "readings": json.loads(payload)}
+                                        for phase, stamp, payload in db.execute(
+                        "SELECT phase,occurred_at,payload FROM quota_history WHERE test_id=? AND attempt=? ORDER BY id",
+                        (identifier, number))]
                 data["events"] = [dict(event) for event in db.execute(
                     "SELECT kind,occurred_at FROM events WHERE test_id=? ORDER BY NULLIF(occurred_at,'') IS NULL, occurred_at,id", (identifier,))]
                 data["api_calls"] = []
                 for call in db.execute("""SELECT started,estimated,actual,usage_json,outcome,retry_after,
-                                                   interaction,model,processing_seconds
+                                                   interaction,model,processing_seconds,attempt,http_status
                                             FROM api_requests WHERE test_id=? ORDER BY started,id""", (identifier,)):
                     item = dict(call)
                     item["token_usage"] = json.loads(item.pop("usage_json") or "null")
@@ -191,25 +202,29 @@ class HistoryStore:
         return list(turns.values())
 
     def delete(self, identifiers):
-        count = 0
         with self.store.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
-            for identifier in dict.fromkeys(identifiers):
-                row = db.execute("""SELECT t.status,t.batch_id,t.test_number,q.status
-                                    FROM tests t LEFT JOIN execution_queues q ON q.id=t.batch_id WHERE t.id=?""",
-                                 (identifier,)).fetchone()
-                if row is None:
-                    continue
-                status, batch, number, queue_status = row
-                if status == "running" or queue_status == "running":
-                    raise ValueError("Há testes selecionados em andamento ou pertencentes a uma fila ativa.")
-                db.execute("UPDATE api_requests SET test_id=NULL WHERE test_id=?", (identifier,))
-                db.execute("DELETE FROM events WHERE test_id=?", (identifier,))
-                db.execute("DELETE FROM messages WHERE test_id=?", (identifier,))
-                db.execute("UPDATE queue_items SET result=NULL WHERE queue_id=? AND position=?", (batch, number))
-                db.execute("DELETE FROM tests WHERE id=?", (identifier,))
-                count += 1
-        return count
+            return delete_records(db, identifiers)
+
+
+def delete_records(db, identifiers):
+    count = 0
+    for identifier in dict.fromkeys(identifiers):
+        row = db.execute("""SELECT t.status,t.batch_id,t.test_number,q.status
+                            FROM tests t LEFT JOIN execution_queues q ON q.id=t.batch_id WHERE t.id=?""",
+                         (identifier,)).fetchone()
+        if row is None:
+            continue
+        status, batch, number, queue_status = row
+        if status == "running" or queue_status == "running":
+            raise ValueError("Há testes selecionados em andamento ou pertencentes a uma fila ativa.")
+        db.execute("UPDATE api_requests SET test_id=NULL WHERE test_id=?", (identifier,))
+        db.execute("DELETE FROM events WHERE test_id=?", (identifier,))
+        db.execute("DELETE FROM messages WHERE test_id=?", (identifier,))
+        db.execute("UPDATE queue_items SET result=NULL WHERE queue_id=? AND position=?", (batch, number))
+        db.execute("DELETE FROM tests WHERE id=?", (identifier,))
+        count += 1
+    return count
 
 
 def comparison_differences(left, right):

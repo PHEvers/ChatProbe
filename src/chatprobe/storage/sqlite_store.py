@@ -1,6 +1,7 @@
 """Armazenamento local de execuções com migrações transacionais."""
 
 import json
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from uuid import uuid4
@@ -166,7 +167,61 @@ MIGRATIONS = (
             PRIMARY KEY(test_id,attempt)
         )""",
     ),
+    (
+        """CREATE TABLE batch_history (
+           id TEXT PRIMARY KEY REFERENCES execution_queues(id) ON DELETE CASCADE,
+           title TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+           version TEXT, source_id TEXT, imported_at TEXT, original_id TEXT,
+           settings TEXT NOT NULL DEFAULT '{}', paused INTEGER NOT NULL DEFAULT 0)""",
+        "CREATE INDEX batch_history_by_date ON batch_history(created_at DESC)",
+        "CREATE INDEX batch_history_by_origin ON batch_history(original_id, source_id)",
+        "ALTER TABLE tests ADD COLUMN tags_json TEXT",
+        "ALTER TABLE tests ADD COLUMN owner_pid INTEGER",
+        "CREATE INDEX tests_running ON tests(status,owner_pid) WHERE status='running'",
+        "ALTER TABLE api_requests ADD COLUMN attempt INTEGER",
+        "ALTER TABLE api_requests ADD COLUMN http_status INTEGER",
+        "CREATE INDEX api_requests_by_attempt ON api_requests(test_id,attempt)",
+        """CREATE TABLE attempt_turns (
+           test_id TEXT NOT NULL, attempt INTEGER NOT NULL, position INTEGER NOT NULL,
+           payload TEXT NOT NULL, PRIMARY KEY(test_id,attempt,position),
+           FOREIGN KEY(test_id,attempt) REFERENCES test_attempts(test_id,attempt) ON DELETE CASCADE)""",
+        """CREATE TABLE quota_history (
+           id INTEGER PRIMARY KEY, test_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+           phase TEXT NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL,
+           FOREIGN KEY(test_id,attempt) REFERENCES test_attempts(test_id,attempt) ON DELETE CASCADE)""",
+        "CREATE INDEX quota_history_by_attempt ON quota_history(test_id,attempt,id)",
+        """CREATE INDEX attempts_by_status ON test_attempts(
+           json_extract(payload,'$.status'),json_extract(payload,'$.started_at'))""",
+    ),
+    (
+        """CREATE TABLE api_local_quota_reset (
+            id INTEGER PRIMARY KEY CHECK (id=1), reset_at REAL NOT NULL
+        )""",
+    ),
 )
+
+
+def process_exists(pid):
+    if os.name == "nt":
+        from ctypes import WinDLL, get_last_error
+        from ctypes.wintypes import BOOL, DWORD, HANDLE
+
+        kernel = WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (DWORD, BOOL, DWORD)
+        kernel.OpenProcess.restype = HANDLE
+        kernel.CloseHandle.argtypes = (HANDLE,)
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return get_last_error() != 87
+        kernel.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 class RunStore:
@@ -192,6 +247,25 @@ class RunStore:
             with connection:
                 yield connection
 
+    def recover_individuals(self):
+        with self.transaction() as db:
+            rows = db.execute("""SELECT id,owner_pid FROM tests WHERE status='running' AND owner_pid IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM execution_queues WHERE id=tests.batch_id)""").fetchall()
+        for identifier, pid in rows:
+            if process_exists(pid):
+                continue
+            stamp = utc_now()
+            with self.transaction() as db:
+                changed = db.execute("""UPDATE tests SET status='stopped',ended_at=?,termination_reason='interrupted'
+                                        WHERE id=? AND owner_pid=? AND status='running'""",
+                                     (stamp, identifier, pid)).rowcount
+                if changed:
+                    db.execute("""UPDATE test_attempts SET payload=json_set(payload,'$.status','stopped',
+                         '$.reason','unexpected_interruption','$.ended_at',?) WHERE test_id=?
+                         AND json_extract(payload,'$.status')='running'""", (stamp, identifier))
+                    db.execute("INSERT INTO events(test_id,kind,occurred_at) VALUES (?,'unexpected_interruption',?)",
+                               (identifier, stamp))
+
     def start_test(self, batch_id, number, mode, started_at, provider=None, history=None):
         test_id = uuid4().hex
         history = history or {}
@@ -215,15 +289,24 @@ class RunStore:
                 library_collection_run_id=?,library_prompt_version=?,library_expected=? WHERE id=?""",
                 (history.get("library_prompt_id"),history.get("library_collection_id"),
                  history.get("library_collection_run_id"),history.get("library_prompt_version"),history.get("library_expected"),test_id))
+            connection.execute("UPDATE tests SET owner_pid=? WHERE id=?", (os.getpid(), test_id))
+            tags = history.get("tags")
+            if isinstance(tags, (list, tuple)):
+                connection.execute("UPDATE tests SET tags_json=? WHERE id=?",
+                                   (json.dumps([tag for tag in tags if isinstance(tag, str)]), test_id))
             connection.execute(
                 "INSERT INTO events (test_id, kind, occurred_at) VALUES (?, 'started', ?)",
                 (test_id, started_at),
             )
         return test_id
 
-    def save_turn(self, test_id, number, turn):
+    def save_turn(self, test_id, number, turn, attempt=None):
         replies = zip(turn["replies"], turn["reply_received_at"], strict=True)
         with self.transaction() as connection:
+            if attempt is not None:
+                connection.execute("""INSERT INTO attempt_turns VALUES (?,?,?,?)
+                    ON CONFLICT(test_id,attempt,position) DO UPDATE SET payload=excluded.payload""",
+                                   (test_id, attempt, number, json.dumps(turn)))
             connection.execute(
                 """INSERT INTO messages VALUES (?, ?, 'user', 0, ?, ?)
                    ON CONFLICT (test_id, turn_number, role, position) DO NOTHING""",
@@ -250,7 +333,8 @@ class RunStore:
 
     def save_attempt(self, test_id, attempt):
         with self.transaction() as connection:
-            connection.execute("INSERT INTO test_attempts VALUES (?,?,?)",
+            connection.execute("""INSERT INTO test_attempts VALUES (?,?,?)
+                ON CONFLICT(test_id,attempt) DO UPDATE SET payload=excluded.payload""",
                                (test_id, attempt["attempt"], json.dumps(attempt)))
 
     def finish_test(self, test_id, result):

@@ -81,23 +81,27 @@ try {
 
     $helpFile = Join-Path $PSScriptRoot "docs/guia-chatprobe.md"
     $example = Join-Path $PSScriptRoot "examples/prompts/cupom-nao-impresso.json"
+    $importTemplate = Join-Path $PSScriptRoot "examples/prompt-import.json"
     & $buildPython -m PyInstaller --noconfirm --onedir --windowed --name ChatProbe `
         --paths $PSScriptRoot --specpath build --workpath build/pyinstaller `
         --distpath $staging.FullName --version-file $versionResource `
-        --add-data "${versionFile}:." --add-data "${helpFile}:docs" --add-data "${example}:examples/prompts" app/desktop.py
+        --add-data "${versionFile}:." --add-data "${helpFile}:docs" --add-data "${example}:examples/prompts" `
+        --add-data "${importTemplate}:examples" app/desktop.py
     if ($LASTEXITCODE -ne 0) { throw "Não foi possível gerar o ChatProbe.exe." }
 
     $package = Join-Path $staging.FullName "ChatProbe"
     $executable = Get-PackageExecutable $package
     $bundledVersion = Join-Path $package "_internal/VERSION"
     $bundledExample = Join-Path $package "_internal/examples/prompts/cupom-nao-impresso.json"
+    $bundledImportTemplate = Join-Path $package "_internal/examples/prompt-import.json"
     $bundledChromium = Join-Path $package "_internal/playwright/driver/package/.local-browsers"
     if (-not $executable -or
         -not (Test-Path -LiteralPath $bundledExample -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $bundledImportTemplate -PathType Leaf) -or
         -not (Test-Path -LiteralPath $bundledChromium -PathType Container) -or
         -not (Get-ChildItem -LiteralPath $bundledChromium -Filter chrome.exe -Recurse |
               Select-Object -First 1)) {
-        throw "O pacote não contém o executável, os arquivos do Python, o roteiro de exemplo ou o Chromium."
+        throw "O pacote está incompleto. Confira o executável, a biblioteca Python, os exemplos e o Chromium."
     }
 
     if (-not (Test-Path -LiteralPath $bundledVersion -PathType Leaf) -or

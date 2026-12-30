@@ -5,6 +5,7 @@ from tkinter import ttk
 from textwrap import shorten
 
 from src.chatprobe.browser.version import RELEASE_LABEL
+from src.chatprobe.desktop_graphics import icon_image
 
 
 def update_tree_rows(tree, rows):
@@ -171,22 +172,18 @@ class Navigation(ttk.Frame):
         scaling = float(self.tk.call("tk", "scaling"))
         stacked = event.width < 850 * max(1, scaling / (4 / 3))
         row = int(stacked)
-        compound = "left" if stacked else "top"
-        for button in self.pages.values():
-            if button.cget("compound") != compound:
-                button.configure(compound=compound)
         if self.buttons.grid_info()["row"] != row:
             self.buttons.grid_configure(row=row, columnspan=2 if stacked else 1,
                                         pady=(5, 0) if stacked else 0)
 
     def add(self, name, icon):
         page = ttk.Frame(self.body)
-        picture = tk.PhotoImage(master=self, width=20, height=14)
-        self.icons[icon] = picture
-        button = ttk.Button(self.buttons, text=name, image=picture, compound="top", style="Navigation.TButton",
+        button = ttk.Button(self.buttons, text=name, compound="left", style="Navigation.TButton",
                             command=lambda: self.select(page))
         button.pack(side="left", padx=(0, 4), fill="y")
         self.pages[page] = button
+        self.icons[icon] = button
+
         key = len(self.pages)
         self.winfo_toplevel().bind(f"<Alt-Key-{key}>", lambda event: self.select(page))
         page.grid(row=0, column=0, sticky="nsew")
@@ -197,8 +194,12 @@ class Navigation(ttk.Frame):
         return page
 
     def apply_palette(self, palette):
-        for name, picture in self.icons.items():
-            self.paint_icon(picture, ICONS[name], palette["active"])
+        size = max(16, min(40, round(12 * float(self.tk.call("tk", "scaling")))))
+        for name, button in self.icons.items():
+            default = icon_image(self, name, palette["muted"], size)
+            selected = icon_image(self, name, "#ffffff", size)
+            button.configure(image=(default, "selected", selected))
+            button.navigation_images = (default, selected)
 
     @staticmethod
     def paint_icon(picture, mask, color):
@@ -228,7 +229,7 @@ class SummaryCards(ttk.Frame):
         self.values = []
         for column, label in enumerate(labels):
             self.columnconfigure(column, weight=1, uniform="summary")
-            card = ttk.Frame(self, style="Rounded.TFrame", padding=(12, 4))
+            card = ttk.Frame(self, style="Rounded.TFrame", padding=(15, 7))
             card.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column < len(labels) - 1 else 0)
             ttk.Label(card, text=label, style="PanelMuted.TLabel").pack(anchor="w")
             value = ttk.Label(card, text="—", style="Summary.TLabel")
@@ -390,8 +391,8 @@ class ScrollPanel(ttk.Frame):
 
 
 class ExecutionPanel(ttk.Frame):
-    def __init__(self, parent, status, run_status, warning, metrics):
-        super().__init__(parent, style="Panel.TFrame", padding=(12, 9))
+    def __init__(self, parent, status, run_status, warning, metrics, quota_status=None):
+        super().__init__(parent, style="Rounded.TFrame", padding=(14, 10))
         self.state = tk.StringVar(value="Pronto")
         self.tone = "neutral"
         self.state_label = ttk.Label(self, textvariable=self.state, style="State.TLabel")
@@ -405,7 +406,10 @@ class ExecutionPanel(ttk.Frame):
         self.detail = ttk.Label(self, textvariable=status, style="Panel.TLabel", wraplength=620)
         self.detail.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(4, 0))
         self.labels = [self.detail]
-        for variable, style in ((run_status, "PanelMuted.TLabel"), (warning, "PanelWarning.TLabel")):
+        statuses = [(run_status, "PanelMuted.TLabel"), (warning, "PanelWarning.TLabel")]
+        if quota_status is not None:
+            statuses.append((quota_status, "PanelWarning.TLabel"))
+        for variable, style in statuses:
             label = ttk.Label(self, textvariable=variable, style=style)
             label.grid(row=len(self.labels) + 1, column=0, columnspan=5, sticky="ew")
             variable.trace_add("write", lambda *args, label=label, variable=variable:
@@ -413,7 +417,7 @@ class ExecutionPanel(ttk.Frame):
             self.show_if_text(label, variable)
             self.labels.append(label)
         self.metrics = ttk.Label(self, textvariable=metrics, style="PanelMuted.TLabel", justify="left")
-        self.metrics.grid(row=4, column=0, columnspan=5, sticky="ew", pady=(5, 0))
+        self.metrics.grid(row=len(statuses)+2, column=0, columnspan=5, sticky="ew", pady=(5, 0))
         self.metrics.grid_remove()
         self.labels.append(self.metrics)
         self.details = ttk.Button(self, text="Detalhes", command=self.toggle_details)
