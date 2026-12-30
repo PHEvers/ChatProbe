@@ -1,5 +1,10 @@
 # Changelog
 
+## 30.12.2026-9.2.22
+
+- Define a Groq como padrão e simplifica o cadastro para colar, validar e salvar uma única chave.
+- Reúne outros modos e perfis em opções avançadas, com acesso às configurações já existentes.
+
 ## 29.12.2026-9.2.21
 
 - Atualiza os temas claro e escuro, suaviza cantos, ícones e balões da conversa e renderiza a janela com o DPI do Windows.

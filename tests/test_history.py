@@ -226,6 +226,8 @@ class HistoryTkTests(unittest.TestCase):
                 *args, **kwargs, path=path / "providers.json",
             )), patch.object(desktop.messagebox, "askyesno", return_value=True):
                 app = desktop.ChatProbeWindow(root)
+                app.advanced_providers.set(True)
+                app.toggle_advanced_providers()
                 root.geometry("800x620")
                 app.tabs.select(app.history_tab)
                 view = app.history

@@ -2,7 +2,11 @@
 
 O ChatProbe é uma ferramenta de QA para testar chatbots pela interface web. Ele simula o cliente com um roteiro JSON ou com IA, registra a conversa e organiza as evidências de testes individuais e de lotes.
 
-## Novidades da versão 9.2.21
+## Novidades da versão 9.2.22
+
+- A Groq é o modo inicial. O cadastro tem um único campo e valida a chave antes de salvá-la. Outros provedores, Ollama e Roteiro JSON ficam nas opções avançadas.
+
+### Melhorias das versões recentes
 
 - Interface do Windows mais nítida, com cantos, ícones e balões suavizados nos temas claro e escuro. A Biblioteca ganhou um cabeçalho mais compacto e mais espaço para editar prompts.
 - Histórico com lotes isolados, tentativas, comparação de resultados, indicadores operacionais, exportação em TXT e importação e exportação em JSON.
@@ -13,11 +17,11 @@ As mudanças por versão estão no [changelog](CHANGELOG.md).
 ## Começar no Windows
 
 1. Extraia o ZIP da versão e abra `ChatProbe.exe`. Mantenha a pasta `_internal` ao lado do executável. O pacote inclui o Chromium.
-2. Em **Configurações → Geral**, informe a URL do ambiente autorizado de homologação e os dados de teste. Para rodar sem chave de API, escolha **Roteiro JSON**.
+2. Em **Configurações → Geral**, informe a URL do ambiente autorizado de homologação e os dados de teste. Em **Configurações → Provedores**, cole a chave da Groq e clique em **Validar e salvar chave**.
 3. Na aba **Teste**, escolha um produto e use o [roteiro do cupom fiscal](examples/prompts/cupom-nao-impresso.json). Para executar cenários em lote, adicione os itens na **Fila de testes** ou pela **Biblioteca**.
 4. Consulte a conversa em **Histórico**. O status operacional registra como o teste terminou. A aprovação do atendimento depende da revisão dos critérios e das mensagens.
 
-Para usar IA, configure um perfil em **Configurações → Provedores de IA**. O desktop aceita Groq, Ollama local e perfis de APIs compatíveis com Chat Completions, Gemini ou Claude. O Ollama exige o servidor local e um modelo instalado. Gemini e Claude ainda aguardam validação com contas reais.
+Para usar outro provedor, configurar várias credenciais ou rodar sem API com **Roteiro JSON**, ative **Opções avançadas de provedores**. Os perfis já cadastrados ficam disponíveis nesse painel. O Ollama exige o servidor local e um modelo instalado.
 
 | Área | O que você pode fazer |
 | --- | --- |

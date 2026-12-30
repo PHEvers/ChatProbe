@@ -22,7 +22,7 @@ from src.chatprobe.browser.timing import ExecutionTiming
 from src.chatprobe.browser.version import VERSION
 from src.chatprobe.chat_url import validate_chat_url
 from src.chatprobe.desktop_conversation import ConversationView
-from src.chatprobe.desktop_keys import KeysTab
+from src.chatprobe.desktop_keys import GroqKeyAccess, GroqKeyForm, groq_connection
 from src.chatprobe.desktop_execution import ExecutionDialog, TPM_PRESETS
 from src.chatprobe.desktop_batch_history import HistoryWorkspace
 from src.chatprobe.desktop_evaluation import evaluate_automatic, evaluate_selection
@@ -79,9 +79,7 @@ class ChatProbeWindow:
         self.pause_buttons = []
         self.stop_buttons = []
         self.credentials = WindowsCredentials() if sys.platform == "win32" else None
-        self.modes = (GROQ_MODE, OLLAMA_MODE, JSON_MODE, AI_MODE) if self.credentials else (
-            JSON_MODE, AI_MODE, OLLAMA_MODE,
-        )
+        self.modes = (GROQ_MODE, OLLAMA_MODE, JSON_MODE, AI_MODE)
         self.preferences = load_preferences()
         self.quota_alerts = Event()
         if self.preferences.quota_alerts:
@@ -116,10 +114,13 @@ class ChatProbeWindow:
         self.provider_manager = None
         try:
             self.catalog = ProviderCatalog(self.credentials, legacy_ollama_model=self.preferences.ollama_model,
-                                           legacy_mode=self.preferences.mode)
+                                           legacy_mode=self.preferences.mode or GROQ_MODE)
         except (OSError, ValueError, TypeError, KeyError):
             self.catalog = None
-        self.mode = self.preferences.mode if self.preferences.mode in self.modes else self.modes[0]
+        self.groq_access = GroqKeyAccess(self.credentials, self.catalog)
+        self.mode = self.preferences.mode if (
+            self.preferences.advanced_providers and self.preferences.mode in self.modes
+        ) else GROQ_MODE
         self.theme = DesktopTheme(root)
         self.theme.apply(self.preferences.dark_mode)
         self.prompt_titles = {}
@@ -416,13 +417,41 @@ class ChatProbeWindow:
         if hasattr(self, "ollama_model"):
             self.update_profile_summary()
 
+    def refresh_provider_settings(self):
+        self.refresh_providers()
+        self.groq_setup.refresh()
+
+    def open_groq_settings(self):
+        self.tabs.select(self.settings_tab)
+        self.select_settings("Provedores")
+        self.groq_setup.refresh()
+        self.groq_setup.key_entry.focus_set()
+
+    def toggle_advanced_providers(self):
+        enabled = self.advanced_providers.get()
+        mode = self.mode if enabled else GROQ_MODE
+        if not self.update_preferences(replace(self.preferences, advanced_providers=enabled, mode=mode)):
+            self.advanced_providers.set(self.preferences.advanced_providers)
+            return
+        if not enabled and self.provider_manager is not None and self.provider_manager.winfo_exists():
+            self.provider_manager.destroy()
+        if mode != self.mode:
+            if self.rerun_draft:
+                self.clear_rerun()
+            self.switch_mode(mode)
+        else:
+            self.show_mode_fields()
+
     def open_provider_manager(self):
+        if not self.preferences.advanced_providers:
+            self.open_groq_settings()
+            return
         if self.catalog is None:
             messagebox.showerror("Provedores de IA", "Não foi possível carregar o catálogo local.",
                                  parent=self.root)
             return
         if self.provider_manager is None or not self.provider_manager.winfo_exists():
-            self.provider_manager = ProviderManager(self.root, self.catalog, self.refresh_providers, DEFAULT_DATABASE)
+            self.provider_manager = ProviderManager(self.root, self.catalog, self.refresh_provider_settings, DEFAULT_DATABASE)
         else:
             self.provider_manager.lift()
 
@@ -602,8 +631,16 @@ class ChatProbeWindow:
             row=3, column=0, columnspan=2, sticky="w",
         )
 
-        execution = ttk.Labelframe(providers, text="Modo de execução", padding=12, style="Card.TLabelframe")
-        execution.pack(fill="x", pady=(0, 10))
+        self.groq_setup = GroqKeyForm(providers, self.groq_access)
+        self.groq_setup.pack(fill="x", pady=(0, 10))
+        self.advanced_providers = tk.BooleanVar(value=self.preferences.advanced_providers)
+        self.advanced_toggle = ttk.Checkbutton(
+            providers, text="Opções avançadas de provedores", variable=self.advanced_providers,
+            command=self.toggle_advanced_providers,
+        )
+        self.advanced_toggle.pack(anchor="w", pady=(0, 8))
+        self.advanced_panel = ttk.Labelframe(providers, text="Modos e perfis", padding=12, style="Card.TLabelframe")
+        execution = self.advanced_panel
         execution.columnconfigure(1, weight=1)
         ttk.Label(execution, text="Modo", style="PanelMuted.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 10))
@@ -611,13 +648,6 @@ class ChatProbeWindow:
         self.mode_field.set(self.mode)
         self.mode_field.grid(row=0, column=1, sticky="ew")
         self.mode_field.bind("<<ComboboxSelected>>", self.change_mode)
-        self.groq_key_label = ttk.Label(execution, text="Chave Groq")
-        self.groq_key = ttk.Combobox(execution, state="readonly", width=20, postcommand=self.refresh_test_keys)
-        self.groq_notice = ttk.Label(
-            execution, text=f"Usa só a chave selecionada e o modelo {groq_api.MODEL}. "
-                            "Para revezar chaves, selecione Provedor de IA.",
-            wraplength=485, style="PanelMuted.TLabel",
-        )
         self.api_notice = ttk.Label(
             execution, text="Abra Gerenciar provedores para escolher um modelo, cadastrar chaves e configurar o revezamento.",
             wraplength=485, style="PanelMuted.TLabel",
@@ -629,14 +659,8 @@ class ChatProbeWindow:
         self.ollama_message = tk.StringVar()
         self.ollama_notice = ttk.Label(execution, textvariable=self.ollama_message,
                                       wraplength=400, style="Subtitle.TLabel")
-        ttk.Button(providers, text="Gerenciar provedores...", command=self.open_provider_manager).pack(
-            anchor="w", pady=(0, 10))
-        if self.credentials:
-            keys_tab = ttk.Labelframe(providers, text="Chaves do modo Groq direto", padding=12)
-            keys_tab.pack(fill="x")
-            ttk.Label(keys_tab, text="Use Importar chave Groq em Gerenciar provedores para adicionar uma destas chaves a um perfil.",
-                      style="Subtitle.TLabel", wraplength=520).pack(anchor="w", pady=(0, 8))
-            self.keys_tab = KeysTab(keys_tab, self.credentials, self.refresh_test_keys)
+        ttk.Button(execution, text="Gerenciar provedores…", command=self.open_provider_manager).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         rules = ttk.Labelframe(consumption, text="Meta de tokens por minuto", padding=12, style="Card.TLabelframe")
         rules.pack(fill="x", pady=(0, 10))
@@ -890,11 +914,11 @@ class ChatProbeWindow:
             return
         mode = HISTORY_MODES.get(record["mode"])
         if mode not in self.modes:
-            if mode == GROQ_MODE and AI_MODE in self.modes:
-                mode = AI_MODE
-            else:
-                self.history.status.set("O modo original é desconhecido ou indisponível neste computador.")
-                return
+            self.history.status.set("O modo original é desconhecido ou indisponível neste computador.")
+            return
+        if mode != GROQ_MODE and not self.preferences.advanced_providers:
+            self.history.status.set("Ative Opções avançadas de provedores em Configurações para reexecutar este teste.")
+            return
         if self.prompt_editor.expanded:
             self.history.status.set("Feche o editor ampliado antes de carregar outro prompt.")
             return
@@ -1072,7 +1096,11 @@ class ChatProbeWindow:
         self.test_model_value.configure(text=summary)
 
     def show_mode_fields(self):
-        for widget in (self.groq_key_label, self.groq_key, self.groq_notice, self.api_notice,
+        if self.preferences.advanced_providers:
+            self.advanced_panel.pack(fill="x", pady=(0, 10))
+        else:
+            self.advanced_panel.pack_forget()
+        for widget in (self.api_notice,
                        self.ollama_model_label, self.ollama_model, self.ollama_notice,
                        self.message_limit_label, self.message_limit_field):
             widget.grid_remove()
@@ -1096,12 +1124,7 @@ class ChatProbeWindow:
         else:
             self.night_limit_label.pack_forget()
             self.night_limit.pack_forget()
-        if self.mode == GROQ_MODE:
-            self.groq_key_label.grid(row=2, column=0, pady=(5, 0), sticky="w")
-            self.groq_key.grid(row=2, column=1, pady=(5, 0), sticky="ew")
-            self.groq_notice.grid(row=3, column=0, columnspan=2, pady=(6, 0), sticky="w")
-            self.refresh_test_keys()
-        elif self.mode == OLLAMA_MODE:
+        if self.mode == OLLAMA_MODE:
             self.ollama_model_label.grid(row=2, column=0, pady=(5, 0), sticky="w")
             self.ollama_model.grid(row=2, column=1, pady=(5, 0), sticky="ew")
             self.ollama_notice.grid(row=3, column=0, columnspan=2, pady=(6, 0), sticky="w")
@@ -1142,18 +1165,6 @@ class ChatProbeWindow:
 
         Thread(target=worker, daemon=True).start()
         self.ollama_timer = self.root.after(80, finish)
-
-    def refresh_test_keys(self):
-        if self.mode != GROQ_MODE:
-            return
-        selected = self.groq_key.get()
-        try:
-            names = self.credentials.list_names("groq")
-        except OSError:
-            names = []
-            self.status.set("Não foi possível consultar as chaves da Groq no Windows.")
-        self.groq_key.configure(values=names)
-        self.groq_key.set(selected if selected in names else names[0] if names else "")
 
     def start(self, nightly=False, scheduled=None):
         if self.running or self.restoring:
@@ -1449,6 +1460,8 @@ class ChatProbeWindow:
             if not pending:
                 return False
             if options is None:
+                if snapshot["mode"] != GROQ_MODE and not self.preferences.advanced_providers:
+                    raise ValueError("Ative Opções avançadas de provedores para recuperar esta fila.")
                 options = {"max_customer_messages": snapshot["max_customer_messages"]}
                 if snapshot["mode"] == AI_MODE:
                     profile = ProviderProfile(**snapshot["provider"])
@@ -1460,20 +1473,14 @@ class ChatProbeWindow:
                 elif snapshot["mode"] == OLLAMA_MODE:
                     options["ollama_model"] = snapshot["ollama_model"]
                 elif snapshot["mode"] == GROQ_MODE:
-                    name = self.groq_key.get()
-                    if not name and self.credentials:
-                        names = self.credentials.list_names("groq")
-                        name = names[0] if names else ""
-                    secret = self.credentials.get("groq", name) if self.credentials and name else None
-                    if not secret:
-                        raise ValueError("Configure uma chave Groq para recuperar a fila.")
-                    options["key"] = secret
+                    options["key"] = self.groq_key_for_run()
             inputs = [(smoke.parse_scenario(json.loads(prompt)), "") if snapshot["mode"] == JSON_MODE
                       else (None, prompt) for _, prompt in pending]
             if not self.queue_store.claim(identifier, self.queue_owner):
                 return False
-        except (OSError, ValueError, KeyError, ProviderError, sqlite3.Error) as error:
-            self.status.set(str(error) if isinstance(error, (ValueError, ProviderError)) else "Falha ao recuperar a fila.")
+        except (OSError, ValueError, KeyError, ProviderError, groq_api.GroqError, sqlite3.Error) as error:
+            self.status.set(str(error) if isinstance(error, (ValueError, ProviderError, groq_api.GroqError))
+                            else "Falha ao recuperar a fila.")
             return False
         self.launch_execution(snapshot, len(pending), inputs, options, queue_id=identifier,
                               positions=[number for number, _ in pending],
@@ -1590,6 +1597,15 @@ class ChatProbeWindow:
                 self.total -= 1
         return {self.queue_row_ids[position] for position in removed}
 
+    def groq_key_for_run(self):
+        try:
+            key = self.groq_access.key()
+        except (OSError, UnicodeError):
+            raise ValueError("Não foi possível ler a chave da Groq neste computador.") from None
+        if not key:
+            raise ValueError("Cadastre uma chave em Configurações → Provedores.")
+        return groq_connection(key).key
+
     def provider_options(self, message_limit, provider_field):
         max_customer_messages = batch.DEFAULT_MAX_CUSTOMER_MESSAGES
         if self.mode != JSON_MODE:
@@ -1615,18 +1631,11 @@ class ChatProbeWindow:
             except (OSError, UnicodeError):
                 raise ValueError("Não foi possível ler a credencial do provedor.") from None
         elif self.mode == GROQ_MODE:
-            key_name = self.groq_key.get()
-            if not key_name:
-                raise ValueError("Salve uma chave em Configurações → Provedores de IA e selecione-a para o teste.")
             try:
-                key = self.credentials.get("groq", key_name)
-            except (OSError, UnicodeError):
-                raise ValueError("Não foi possível ler a chave selecionada.") from None
-            if not key:
-                self.refresh_test_keys()
-                raise ValueError("A chave selecionada não está mais salva. Selecione outra.")
-            groq_api.validate_key_format(key)
-            options["key"] = key
+                options["key"] = self.groq_key_for_run()
+            except (ValueError, groq_api.GroqError):
+                self.open_groq_settings()
+                raise
         elif self.mode == OLLAMA_MODE:
             ollama_model = self.ollama_model.get()
             available = self.ollama_model.cget("values")
@@ -1640,7 +1649,7 @@ class ChatProbeWindow:
 
     def set_running(self, running):
         self.running = running
-        for widget in (self.run_button, self.night_run_button, self.mode_field, self.groq_key,
+        for widget in (self.run_button, self.night_run_button, self.mode_field, self.advanced_toggle,
                        self.ollama_model, self.total_field, self.parallel_field, self.customer_name_field,
                        self.cnpj_field, self.product_field, self.message_limit_field, self.night_product,
                        self.night_parallel, self.night_limit, self.queue_profile, *self.provider_fields):
